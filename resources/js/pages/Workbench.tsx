@@ -14,6 +14,7 @@ import {
   FileSpreadsheet,
   FolderKanban,
   FolderOpen,
+  HardDrive,
   History,
   Layers,
   LayoutDashboard,
@@ -24,6 +25,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Sparkles,
   Square,
   Sun,
@@ -53,6 +55,7 @@ import type {
   QueryResult,
   S3Profile,
   SavedQuery,
+  StorageStats,
   SummaryResult,
   UCConnection,
   UCTableInfo,
@@ -80,6 +83,7 @@ export default function Workbench({
   notebooks: initialNotebooks,
   history: initialHistory,
   demoPath,
+  storageStats: initialStorageStats,
 }: WorkbenchPageProps) {
   const { props } = usePage<{ auth?: { user?: User } }>();
   const user = props.auth?.user;
@@ -94,6 +98,10 @@ export default function Workbench({
   const [notebooks, setNotebooks] = useState<Notebook[]>(initialNotebooks ?? []);
   const [activeNotebook, setActiveNotebook] = useState<Notebook | null>(initialNotebooks?.[0] ?? null);
   const [history, setHistory] = useState<QueryHistoryItem[]>(initialHistory ?? []);
+  const [storageStats, setStorageStats] = useState<StorageStats>(initialStorageStats);
+  const [compactingStorage, setCompactingStorage] = useState(false);
+  const [resettingStorage, setResettingStorage] = useState(false);
+  const [storageNotice, setStorageNotice] = useState<string | null>(null);
 
   // Sync local state when switching workspaces via Inertia navigation
   useEffect(() => {
@@ -104,6 +112,8 @@ export default function Workbench({
     setNotebooks(initialNotebooks ?? []);
     setActiveNotebook(initialNotebooks?.[0] ?? null);
     setHistory(initialHistory ?? []);
+    setStorageStats(initialStorageStats);
+    setStorageNotice(null);
     setSql('');
     setQueryResult(null);
     setSampleResult(null);
@@ -227,6 +237,68 @@ export default function Workbench({
     }
 
     setQueryResult(res.data.result);
+    if (storageStats?.mode === 'local') {
+      void refreshStorageStats();
+    }
+  }
+
+  function formatStorageBytes(bytes: number): string {
+    if (!bytes || bytes <= 0) return '0 B';
+    const kb = 1024;
+    const mb = kb * 1024;
+    const gb = mb * 1024;
+    if (bytes >= gb) return `${(bytes / gb).toFixed(2)} GB`;
+    if (bytes >= mb) return `${(bytes / mb).toFixed(1)} MB`;
+    if (bytes >= kb) return `${(bytes / kb).toFixed(1)} KB`;
+    return `${bytes} B`;
+  }
+
+  async function refreshStorageStats() {
+    const res = await apiFetch<StorageStats>(`/workspaces/${activeWorkspace.id}/storage`);
+    if (res.ok) {
+      setStorageStats(res.data);
+    }
+  }
+
+  async function compactWorkspaceStorage() {
+    setCompactingStorage(true);
+    setStorageNotice(null);
+    setErrorMsg(null);
+    const res = await apiFetch<StorageStats & { error?: string }>(
+      `/workspaces/${activeWorkspace.id}/storage/compact`,
+      { method: 'POST' },
+    );
+    setCompactingStorage(false);
+    if (!res.ok) {
+      setErrorMsg(res.data.error ?? 'Failed to compact workspace database.');
+      return;
+    }
+    setStorageStats(res.data);
+    setStorageNotice('Compacted workspace DB (CHECKPOINT / VACUUM).');
+  }
+
+  async function resetWorkspaceStorage() {
+    if (
+      !window.confirm(
+        `Reset local DuckDB database for "${activeWorkspace.name}"? Any tables created with CREATE TABLE in this workspace will be removed. Registered datasets and saved queries are not affected.`,
+      )
+    ) {
+      return;
+    }
+    setResettingStorage(true);
+    setStorageNotice(null);
+    setErrorMsg(null);
+    const res = await apiFetch<StorageStats & { error?: string }>(
+      `/workspaces/${activeWorkspace.id}/storage/reset`,
+      { method: 'POST' },
+    );
+    setResettingStorage(false);
+    if (!res.ok) {
+      setErrorMsg(res.data.error ?? 'Failed to reset workspace database.');
+      return;
+    }
+    setStorageStats(res.data);
+    setStorageNotice('Workspace DB reset to 0 B.');
   }
 
   async function saveCurrentQuery() {
@@ -1032,6 +1104,126 @@ export default function Workbench({
                 )}
               </div>
             </div>
+
+            {/* Workspace Storage Meter & Maintenance Controls */}
+            {storageStats && (
+              <div className="border-t border-slate-200/80 dark:border-white/[0.08] px-3 py-2.5 shrink-0 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <HardDrive className="h-3.5 w-3.5 text-cyan-500 dark:text-cyan-400 shrink-0" />
+                    <span className="font-mono text-[10px] font-semibold uppercase tracking-widest text-slate-500 dark:text-slate-400 truncate">
+                      Workspace Storage
+                    </span>
+                  </div>
+                  <span
+                    className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase ${
+                      storageStats.mode === 'ducklake'
+                        ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
+                        : storageStats.mode === 'memory'
+                          ? 'bg-slate-500/15 text-slate-600 dark:text-slate-300'
+                          : 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                    }`}
+                  >
+                    {storageStats.mode}
+                  </span>
+                </div>
+
+                {storageStats.mode === 'local' ? (
+                  <>
+                    {(() => {
+                      const pct =
+                        storageStats.quota_bytes > 0
+                          ? Math.min(100, Math.round((storageStats.used_bytes / storageStats.quota_bytes) * 100))
+                          : 0;
+                      const barColor =
+                        pct >= 85
+                          ? 'bg-rose-500'
+                          : pct >= 65
+                            ? 'bg-amber-400'
+                            : 'bg-cyan-400';
+                      return (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between font-mono text-[10px] text-slate-600 dark:text-slate-300">
+                            <span>{formatStorageBytes(storageStats.used_bytes)}</span>
+                            <span className="text-slate-400">
+                              {storageStats.quota_bytes > 0
+                                ? `/ ${formatStorageBytes(storageStats.quota_bytes)} (${pct}%)`
+                                : 'No quota'}
+                            </span>
+                          </div>
+                          {storageStats.quota_bytes > 0 && (
+                            <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full transition-all ${barColor}`}
+                                style={{ width: `${Math.max(pct, storageStats.used_bytes > 0 ? 3 : 0)}%` }}
+                              />
+                            </div>
+                          )}
+                          {storageStats.free_disk_bytes > 0 && (
+                            <p className="font-mono text-[9px] text-slate-400">
+                              Volume free: {formatStorageBytes(storageStats.free_disk_bytes)}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={compactingStorage || resettingStorage}
+                        onClick={() => void compactWorkspaceStorage()}
+                        title="Run CHECKPOINT & VACUUM to reclaim unused space"
+                        className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 bg-white/80 dark:bg-black/30 px-2 py-1 text-[10px] font-medium text-slate-700 dark:text-slate-300 hover:border-cyan-400 hover:text-cyan-600 dark:hover:text-cyan-300 disabled:opacity-50 cursor-pointer"
+                      >
+                        {compactingStorage ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <RefreshCw className="h-3 w-3" />
+                        )}
+                        Compact
+                      </button>
+                      <button
+                        type="button"
+                        disabled={compactingStorage || resettingStorage}
+                        onClick={() => void resetWorkspaceStorage()}
+                        title="Remove persistent workspace .duckdb file"
+                        className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg border border-rose-500/25 bg-rose-500/5 px-2 py-1 text-[10px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/15 disabled:opacity-50 cursor-pointer"
+                      >
+                        {resettingStorage ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <RotateCcw className="h-3 w-3" />
+                        )}
+                        Reset DB
+                      </button>
+                    </div>
+                  </>
+                ) : storageStats.mode === 'ducklake' ? (
+                  <div className="space-y-0.5">
+                    <p
+                      className="truncate font-mono text-[10px] text-slate-600 dark:text-slate-300"
+                      title={storageStats.location}
+                    >
+                      {storageStats.location}
+                    </p>
+                    <p className="font-mono text-[9px] text-slate-400">
+                      Parquet in object storage · spill-only container
+                    </p>
+                  </div>
+                ) : (
+                  <p className="font-mono text-[10px] text-slate-400">
+                    In-memory only · ephemeral session storage
+                  </p>
+                )}
+
+                {storageNotice && (
+                  <p className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                    {storageNotice}
+                  </p>
+                )}
+              </div>
+            )}
 
             {/* Recent Query Log */}
             <div className="border-t border-slate-200/80 dark:border-white/[0.08] h-36 flex flex-col shrink-0">

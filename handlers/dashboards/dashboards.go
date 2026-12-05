@@ -45,6 +45,7 @@ func Store(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
+	sc.WorkspaceID = ws.ID
 
 	updated := make([]models.Visualization, 0, len(vizList))
 	errorsMap := make(map[int64]string)

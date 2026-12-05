@@ -32,3 +32,18 @@ func EnsureWorkspaces(ctx context.Context, userID int64) ([]models.Workspace, er
 
 	return workspaces, nil
 }
+
+// ResolveOwnedWorkspaceID returns workspaceID if it exists and belongs to userID, otherwise 0.
+func ResolveOwnedWorkspaceID(ctx context.Context, userID, workspaceID int64) int64 {
+	if workspaceID <= 0 {
+		return 0
+	}
+	ok, err := model.Query[models.Workspace]().
+		Where("id", "=", workspaceID).
+		Where("user_id", "=", userID).
+		Exists(ctx)
+	if err != nil || !ok {
+		return 0
+	}
+	return workspaceID
+}

@@ -33,6 +33,7 @@ import (
 	"app/handlers/visualizations"
 	"app/handlers/workbench"
 	"app/handlers/workspaces"
+	"app/handlers/workspacestorage"
 	"app/handlers/zipuploads"
 )
 
@@ -66,6 +67,9 @@ func Web(route *routing.Router, cfg *config.Config) {
 
 		route.Post("/workspaces", workspaces.Store).Name("workspaces.store")
 		route.Delete("/workspaces/{workspace}", workspaces.Destroy).Name("workspaces.destroy")
+		route.Get("/workspaces/{workspace}/storage", workspacestorage.Show).Name("workspaces.storage.show")
+		route.Post("/workspaces/{workspace}/storage/compact", workspacestorage.Compact).Name("workspaces.storage.compact")
+		route.Post("/workspaces/{workspace}/storage/reset", workspacestorage.Reset).Name("workspaces.storage.reset")
 		route.Post("/workspaces/{workspace}/saved-queries", savedqueries.Store).Name("savedqueries.store")
 		route.Delete("/saved-queries/{savedQuery}", savedqueries.Destroy).Name("savedqueries.destroy")
 		route.Post("/workspaces/{workspace}/visualizations", visualizations.Store).Name("visualizations.store")

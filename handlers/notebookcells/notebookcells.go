@@ -39,6 +39,7 @@ func Store(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
+	sc.WorkspaceID = actions.ResolveOwnedWorkspaceID(r, user.ID, form.WorkspaceID)
 
 	if form.Type == "sql" {
 		res, execErr := services.From(r).DuckDB.ExecuteSQL(r, form.Source, sc, 500)

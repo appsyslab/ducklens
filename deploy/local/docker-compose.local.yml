@@ -1,0 +1,23 @@
+services:
+  ducklens:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    ports:
+      - "${SERVER_PORT:-8002}:8002"
+    env_file:
+      - .env.local.example
+    environment:
+      DUCKLENS_STORAGE_MODE: local
+      DATABASE_URL: sqlite:/app/storage/database.sqlite
+      DUCKDB_WORKSPACES_DIR: /app/storage/app/private/workspaces
+      DUCKDB_TEMP_DIR: /app/storage/framework/duckdb_tmp
+      DUCKDB_MAX_TEMP_SIZE: ${DUCKDB_MAX_TEMP_SIZE:-2GB}
+      DUCKDB_MAX_WORKSPACE_MB: ${DUCKDB_MAX_WORKSPACE_MB:-1024}
+      DUCKDB_MIN_FREE_DISK_MB: ${DUCKDB_MIN_FREE_DISK_MB:-512}
+    volumes:
+      - ducklens_local_storage:/app/storage
+    restart: unless-stopped
+
+volumes:
+  ducklens_local_storage:

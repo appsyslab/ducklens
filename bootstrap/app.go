@@ -10,6 +10,7 @@ import (
 	"go.laravel.com/inertia"
 	"go.laravel.com/web"
 
+	"app/commands"
 	"app/database/migrations"
 	"app/models"
 	"app/resources"
@@ -37,6 +38,7 @@ func Options() laravel.Options {
 
 		Drivers:    []db.Driver{sqlite.Driver, postgres.Driver},
 		Migrations: migrations.All,
+		Commands:   []laravel.Command{&commands.SetupCommand{}},
 
 		Services: laravel.BuildServices(services.New),
 	}

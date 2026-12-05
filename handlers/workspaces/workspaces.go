@@ -12,6 +12,7 @@ import (
 
 	"app/models"
 	"app/policies"
+	"app/services"
 )
 
 type CreateWorkspace struct {
@@ -82,6 +83,7 @@ func Destroy(r *web.Request) *web.Response {
 	if err := model.Delete(r, &ws); err != nil {
 		return web.Fail(err)
 	}
+	_ = services.From(r).DuckDB.DeleteWorkspaceStorage(ws.ID)
 
 	return web.JSON(map[string]any{"deleted": true})
 }

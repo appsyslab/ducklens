@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-mkdir -p /app/storage/app/private/uploads /app/storage/framework/duckdb_tmp /app/storage/logs
+mkdir -p /app/storage/app/private/uploads /app/storage/app/private/workspaces /app/storage/framework/duckdb_tmp /app/storage/logs
 
 # Ensure a stable APP_KEY exists if one wasn't supplied via environment variables.
 if [[ -z "${APP_KEY:-}" ]]; then

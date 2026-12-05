@@ -37,6 +37,7 @@ var registry = []namedType{
 	{"QueryResult", reflect.TypeOf(duckengine.QueryResult{})},
 	{"SummaryColumn", reflect.TypeOf(duckengine.SummaryColumn{})},
 	{"SummaryResult", reflect.TypeOf(duckengine.SummaryResult{})},
+	{"StorageStats", reflect.TypeOf(duckengine.StorageStats{})},
 	{"OtelConfigSnapshot", reflect.TypeOf(telemetry.OtelConfigSnapshot{})},
 	{"TelemetryStats", reflect.TypeOf(telemetry.TelemetryStats{})},
 	{"TelemetryEvent", reflect.TypeOf(telemetry.TelemetryEvent{})},
@@ -55,6 +56,7 @@ var unionOverrides = map[string]string{
 	"S3Profile.auth_type":      "'credential_chain' | 'keys' | 'anonymous'",
 	"S3Profile.url_style":      "'vhost' | 'path'",
 	"QueryHistoryItem.status":  "'ok' | 'error'",
+	"StorageStats.mode":        "'local' | 'ducklake' | 'memory'",
 }
 
 func main() {

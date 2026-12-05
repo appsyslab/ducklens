@@ -25,19 +25,23 @@ import (
 var validIdentRe = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,63}$`)
 
 type Options struct {
-	QueryTimeout time.Duration
-	MemoryLimit  string
-	TempDir      string
-	Telemetry    *telemetry.Recorder
+	QueryTimeout   time.Duration
+	MemoryLimit    string
+	TempDir        string
+	MaxTempDirSize string
+	Storage        StorageBackend
+	Telemetry      *telemetry.Recorder
 }
 
 type Engine struct {
-	QueryTimeout time.Duration
-	MemoryLimit  string
-	TempDir      string
-	Telemetry    *telemetry.Recorder
-	mu           sync.Mutex
-	cancels      map[string]context.CancelFunc
+	QueryTimeout   time.Duration
+	MemoryLimit    string
+	TempDir        string
+	MaxTempDirSize string
+	Storage        StorageBackend
+	Telemetry      *telemetry.Recorder
+	mu             sync.Mutex
+	cancels        map[string]context.CancelFunc
 }
 
 func New(timeout time.Duration) *Engine {
@@ -48,13 +52,56 @@ func NewWithOptions(opts Options) *Engine {
 	if opts.QueryTimeout <= 0 {
 		opts.QueryTimeout = 45 * time.Second
 	}
-	return &Engine{
-		QueryTimeout: opts.QueryTimeout,
-		MemoryLimit:  strings.TrimSpace(opts.MemoryLimit),
-		TempDir:      strings.TrimSpace(opts.TempDir),
-		Telemetry:    opts.Telemetry,
-		cancels:      make(map[string]context.CancelFunc),
+	storage := opts.Storage
+	if storage == nil {
+		storage = &MemoryStorageBackend{}
 	}
+	return &Engine{
+		QueryTimeout:   opts.QueryTimeout,
+		MemoryLimit:    strings.TrimSpace(opts.MemoryLimit),
+		TempDir:        strings.TrimSpace(opts.TempDir),
+		MaxTempDirSize: strings.TrimSpace(opts.MaxTempDirSize),
+		Storage:        storage,
+		Telemetry:      opts.Telemetry,
+		cancels:        make(map[string]context.CancelFunc),
+	}
+}
+
+func (e *Engine) StorageMode() string {
+	if e.Storage == nil {
+		return StorageModeMemory
+	}
+	return e.Storage.Mode()
+}
+
+func (e *Engine) StorageStats(workspaceID int64) (StorageStats, error) {
+	if e.Storage == nil {
+		return (&MemoryStorageBackend{}).Stats(workspaceID)
+	}
+	return e.Storage.Stats(workspaceID)
+}
+
+func (e *Engine) CompactWorkspace(ctx context.Context, workspaceID int64) (StorageStats, error) {
+	if e.Storage == nil {
+		return (&MemoryStorageBackend{}).Compact(ctx, e, workspaceID)
+	}
+	ctx, cancel := context.WithTimeout(ctx, e.QueryTimeout)
+	defer cancel()
+	return e.Storage.Compact(ctx, e, workspaceID)
+}
+
+func (e *Engine) ResetWorkspace(ctx context.Context, workspaceID int64) (StorageStats, error) {
+	if e.Storage == nil {
+		return (&MemoryStorageBackend{}).Reset(ctx, workspaceID)
+	}
+	return e.Storage.Reset(ctx, workspaceID)
+}
+
+func (e *Engine) DeleteWorkspaceStorage(workspaceID int64) error {
+	if e.Storage == nil {
+		return nil
+	}
+	return e.Storage.DeleteWorkspace(workspaceID)
 }
 
 func (e *Engine) CancelQuery(queryID string) bool {
@@ -123,6 +170,7 @@ type UCSpec struct {
 }
 
 type SessionContext struct {
+	WorkspaceID   int64
 	Sources       []SourceSpec
 	Secrets       []S3SecretSpec
 	UCConnections []UCSpec
@@ -674,28 +722,54 @@ func (e *Engine) runSummarize(ctx context.Context, baseSelect string, sc Session
 	}, nil
 }
 
+func (e *Engine) applyResourceGuardrails(ctx context.Context, conn *sql.Conn) {
+	if e.MemoryLimit != "" {
+		_, _ = conn.ExecContext(ctx, fmt.Sprintf("SET memory_limit = %s", quoteLiteral(e.MemoryLimit)))
+	}
+	if e.TempDir != "" {
+		_, _ = conn.ExecContext(ctx, fmt.Sprintf("SET temp_directory = %s", quoteLiteral(e.TempDir)))
+	}
+	if e.MaxTempDirSize != "" {
+		_, _ = conn.ExecContext(ctx, fmt.Sprintf("SET max_temp_directory_size = %s", quoteLiteral(e.MaxTempDirSize)))
+	}
+}
+
 func (e *Engine) openSession(ctx context.Context, sc SessionContext, strictUC bool) (*sql.Conn, func(), error) {
+	release := func() {}
+	if e.Storage != nil {
+		var err error
+		release, err = e.Storage.PrepareSession(sc.WorkspaceID)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
 	db, err := sql.Open("duckdb", "")
 	if err != nil {
+		release()
 		return nil, nil, fmt.Errorf("opening duckdb: %w", err)
 	}
 
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		_ = db.Close()
+		release()
 		return nil, nil, fmt.Errorf("acquiring duckdb connection: %w", err)
 	}
 
 	cleanup := func() {
 		_ = conn.Close()
 		_ = db.Close()
+		release()
 	}
 
-	if e.MemoryLimit != "" {
-		_, _ = conn.ExecContext(ctx, fmt.Sprintf("SET memory_limit = %s", quoteLiteral(e.MemoryLimit)))
-	}
-	if e.TempDir != "" {
-		_, _ = conn.ExecContext(ctx, fmt.Sprintf("SET temp_directory = %s", quoteLiteral(e.TempDir)))
+	e.applyResourceGuardrails(ctx, conn)
+
+	if e.Storage != nil {
+		if err := e.Storage.Attach(ctx, conn, e, sc.WorkspaceID); err != nil {
+			cleanup()
+			return nil, nil, err
+		}
 	}
 
 	if needsHTTPFS(sc.Sources, sc.Secrets) {
@@ -890,7 +964,7 @@ func buildCreateViewSQL(src SourceSpec) string {
 		fn = fmt.Sprintf("read_parquet(%s)", strings.Join(args, ", "))
 	}
 
-	return fmt.Sprintf(`CREATE OR REPLACE VIEW "%s" AS SELECT * FROM %s`, src.Name, fn)
+	return fmt.Sprintf(`CREATE OR REPLACE TEMP VIEW "%s" AS SELECT * FROM %s`, src.Name, fn)
 }
 
 func quoteIdent(s string) string {

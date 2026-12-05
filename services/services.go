@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -94,6 +95,9 @@ func New(env *config.Env, app *laravel.App) Services {
 			_ = os.MkdirAll(tempDir, 0o755)
 		}
 	}
+	maxTempSize := strings.TrimSpace(env.String("DUCKDB_MAX_TEMP_SIZE", duckengine.DefaultMaxTempDirSize))
+
+	storageBackend := buildStorageBackend(env)
 
 	pythonEnabled := env.Bool("DUCKLENS_ENABLE_PYTHON", true)
 	pythonBin := strings.TrimSpace(env.String("DUCKLENS_PYTHON_BIN", ""))
@@ -126,10 +130,12 @@ func New(env *config.Env, app *laravel.App) Services {
 	})
 
 	engine := duckengine.NewWithOptions(duckengine.Options{
-		QueryTimeout: 45 * time.Second,
-		MemoryLimit:  memLimit,
-		TempDir:      tempDir,
-		Telemetry:    rec,
+		QueryTimeout:   45 * time.Second,
+		MemoryLimit:    memLimit,
+		TempDir:        tempDir,
+		MaxTempDirSize: maxTempSize,
+		Storage:        storageBackend,
+		Telemetry:      rec,
 	})
 	kernelMgr := pykernel.NewManagerWithPython(pythonEnabled, pythonBin)
 	kernelMgr.SetPipConfig(pipCfg)
@@ -149,6 +155,84 @@ func New(env *config.Env, app *laravel.App) Services {
 
 func From(ctx context.Context) *Services {
 	return laravel.ServicesOf[*Services](ctx)
+}
+
+func buildStorageBackend(env *config.Env) duckengine.StorageBackend {
+	mode := env.Value("DUCKLENS_STORAGE_MODE", duckengine.StorageModeLocal, func(raw string) (string, error) {
+		m, err := duckengine.NormalizeStorageMode(raw)
+		if err != nil {
+			return "", errors.New("must be one of: local, ducklake, memory")
+		}
+		return m, nil
+	})
+
+	cfg := duckengine.StorageConfig{
+		Mode:           mode,
+		DataDir:        strings.TrimSpace(env.String("DUCKDB_WORKSPACES_DIR", "storage/app/private/workspaces")),
+		MaxTempDirSize: strings.TrimSpace(env.String("DUCKDB_MAX_TEMP_SIZE", duckengine.DefaultMaxTempDirSize)),
+		MaxWorkspaceMB: int64(env.Int("DUCKDB_MAX_WORKSPACE_MB", int(duckengine.DefaultMaxWorkspaceMB))),
+		MinFreeDiskMB:  int64(env.Int("DUCKDB_MIN_FREE_DISK_MB", int(duckengine.DefaultMinFreeDiskMB))),
+	}
+
+	if mode == duckengine.StorageModeDuckLake {
+		dataPath := env.Require("DUCKLAKE_DATA_PATH")
+		if dataPath != "" {
+			dataPath = env.Value("DUCKLAKE_DATA_PATH", dataPath, func(raw string) (string, error) {
+				lower := strings.ToLower(strings.TrimSpace(raw))
+				if !strings.HasPrefix(lower, "s3://") && !strings.HasPrefix(lower, "gs://") && !strings.HasPrefix(lower, "az://") && !strings.HasPrefix(lower, "r2://") {
+					return "", errors.New("must be an object-store URI such as s3://bucket/prefix")
+				}
+				return strings.TrimSpace(raw), nil
+			})
+		}
+
+		// Reuse DATABASE_URL (PostgreSQL/file SQLite) by default, with optional DUCKLAKE_CATALOG_URL override.
+		catalogVar := "DUCKLAKE_CATALOG_URL"
+		catalogURL, hasOverride := env.Lookup("DUCKLAKE_CATALOG_URL")
+		if !hasOverride {
+			if dbURL, hasDB := env.Lookup("DATABASE_URL"); hasDB {
+				catalogVar = "DATABASE_URL"
+				catalogURL = dbURL
+			} else {
+				env.Require("DUCKLAKE_CATALOG_URL")
+			}
+		}
+		if catalogURL != "" {
+			env.Value(catalogVar, catalogURL, func(raw string) (string, error) {
+				lower := strings.ToLower(strings.TrimSpace(raw))
+				switch {
+				case strings.HasPrefix(lower, "postgres://"), strings.HasPrefix(lower, "postgresql://"), strings.HasPrefix(lower, "postgres:"):
+					return raw, nil
+				case strings.HasPrefix(lower, "sqlite:"):
+					if strings.TrimPrefix(raw, "sqlite:") == ":memory:" {
+						return "", errors.New("cannot be an in-memory SQLite database when DUCKLENS_STORAGE_MODE=ducklake; set DUCKLAKE_CATALOG_URL or use PostgreSQL")
+					}
+					return raw, nil
+				default:
+					return "", errors.New("must be a postgres://, postgresql://, or file-backed sqlite: URL for DuckLake catalog metadata")
+				}
+			})
+		}
+
+		cfg.DuckLakeDataPath = dataPath
+		cfg.DuckLakeCatalogURL = catalogURL
+		cfg.DuckLakeS3Region = strings.TrimSpace(env.String("DUCKLAKE_S3_REGION", ""))
+		cfg.DuckLakeS3Endpoint = strings.TrimSpace(env.String("DUCKLAKE_S3_ENDPOINT", ""))
+		cfg.DuckLakeS3URLStyle = strings.TrimSpace(env.String("DUCKLAKE_S3_URL_STYLE", ""))
+		cfg.DuckLakeS3KeyID = strings.TrimSpace(env.String("DUCKLAKE_S3_ACCESS_KEY_ID", ""))
+		cfg.DuckLakeS3Secret = strings.TrimSpace(env.String("DUCKLAKE_S3_SECRET_ACCESS_KEY", ""))
+		if _, hasSSL := env.Lookup("DUCKLAKE_S3_USE_SSL"); hasSSL {
+			v := env.Bool("DUCKLAKE_S3_USE_SSL", true)
+			cfg.DuckLakeS3UseSSL = &v
+		}
+	}
+
+	backend, err := duckengine.NewStorageBackend(cfg)
+	if err != nil {
+		// Validation errors for ducklake/mode are already recorded on env so laravel.New fails fast.
+		return &duckengine.MemoryStorageBackend{}
+	}
+	return backend
 }
 
 func parseAllowedDirs(raw string) []string {

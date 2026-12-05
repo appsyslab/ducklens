@@ -70,7 +70,7 @@ COPY .env.example /app/.env.example
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
-    && mkdir -p /app/storage/app/private/uploads /app/storage/framework/duckdb_tmp /app/storage/logs \
+    && mkdir -p /app/storage/app/private/uploads /app/storage/app/private/workspaces /app/storage/framework/duckdb_tmp /app/storage/logs \
     && chown -R ducklens:ducklens /app
 
 USER ducklens
@@ -89,8 +89,13 @@ ENV APP_NAME="DuckLens" \
     LOG_CHANNEL=stderr \
     LOG_FORMAT=json \
     LOG_LEVEL=info \
+    DUCKLENS_STORAGE_MODE=local \
     DUCKDB_MEMORY_LIMIT=4GB \
     DUCKDB_TEMP_DIR=/app/storage/framework/duckdb_tmp \
+    DUCKDB_MAX_TEMP_SIZE=2GB \
+    DUCKDB_WORKSPACES_DIR=/app/storage/app/private/workspaces \
+    DUCKDB_MAX_WORKSPACE_MB=1024 \
+    DUCKDB_MIN_FREE_DISK_MB=512 \
     DUCKLENS_ENABLE_PYTHON=true \
     DUCKLENS_PYTHON_BIN=/app/.venv/bin/python3 \
     DUCKLENS_SLOW_QUERY_MS=250

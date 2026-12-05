@@ -39,6 +39,9 @@ func Store(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
+	if form.WorkspaceID != nil {
+		sc.WorkspaceID = actions.ResolveOwnedWorkspaceID(r, user.ID, *form.WorkspaceID)
+	}
 
 	sqlText := strings.TrimSpace(form.SQL)
 	result, execErr := services.From(r).DuckDB.ExecuteSQLWithID(r, form.QueryID, sqlText, sc, form.MaxRows)

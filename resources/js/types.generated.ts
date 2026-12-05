@@ -147,6 +147,18 @@ export interface SummaryResult {
   sample_percent: number;
 }
 
+export interface StorageStats {
+  mode: 'local' | 'ducklake' | 'memory';
+  workspace_id: number;
+  used_bytes: number;
+  quota_bytes: number;
+  free_disk_bytes: number;
+  min_free_disk_bytes: number;
+  can_compact: boolean;
+  can_reset: boolean;
+  location: string;
+}
+
 export interface OtelConfigSnapshot {
   service_name: string;
   otlp_endpoint: string;
@@ -222,6 +234,7 @@ export interface WorkbenchPageProps {
   notebooks: Notebook[];
   history: QueryHistoryItem[];
   demoPath: string;
+  storageStats: StorageStats;
 }
 
 export interface ObservabilityPageProps {

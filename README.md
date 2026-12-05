@@ -23,6 +23,7 @@ DuckLens is an open-source visual workbench powered by the native **DuckDB** eng
 - **Visual `SUMMARIZE` Profiling:** One-click column statistics, null-% bars, numeric quartile distribution spark-bars, and configurable scan sampling (`100%`, `25%`, `10%`, `1%`).
 - **Stateful Jupyter Notebooks (`.ipynb`):** Mix Markdown, DuckDB SQL, and persistent Python 3 cells (with `last_sql_rows` and `sources` bridged automatically), plus full `.ipynb` v4.5 import & export.
 - **Workspaces & Live Dashboards:** Organize datasets, saved queries + result snapshots, visualizations, and notebooks per workspace, and refresh all dashboard charts live in one click.
+- **Pluggable Storage Backends (`local` | `ducklake` | `memory`):** Ship one single binary that runs locally with per-workspace `.duckdb` files (with disk quotas, `Statfs` free-disk floor, and Workbench sidebar Storage Meter + **Compact** / **Reset DB** controls), scales to Cloud Run/Kubernetes with **DuckLake** (Postgres/SQLite metadata catalog + S3/R2/MinIO Parquet data and spill-only container disk), or runs statelessly in `memory` mode.
 - **Observability & Governance:** Built-in OpenTelemetry tracing, structured `slog` logging, reusable `auth.Ability` policies, and an `/admin/observability` page for slow DuckDB queries, extension failures, Python kernel restarts, and venv package management.
 
 ---
@@ -35,29 +36,39 @@ DuckLens is an open-source visual workbench powered by the native **DuckDB** eng
 - **Node.js 22+** and `npm`
 - **Python 3** (optional, for Python notebook cells)
 
-### 1. Configure `.env`
+### 1. Configure `.env` with Interactive `setup` (Recommended)
 
-```bash
-cp .env.example .env
-```
-
-Generate an application encryption key if `APP_KEY` is blank:
+Build the binary and run the interactive setup wizard for either `local` or `ducklake` mode—it prompts for storage settings, generates `APP_KEY`, writes `.env`, and runs database migrations:
 
 ```bash
 go build -o app .
-./app key:generate
+
+# Local mode (SQLite + per-workspace .duckdb files)
+./app setup --mode=local
+
+# Cloud / DuckLake mode (PostgreSQL catalog + S3/R2/MinIO Parquet storage)
+./app setup --mode=ducklake
 ```
 
-### 2. Build & Start
+You can also run `setup` non-interactively in CI or provisioning scripts:
+
+```bash
+./app setup --mode=ducklake --non-interactive \
+  --database-url="postgres://ducklens:secret@db.internal:5432/ducklens?sslmode=disable" \
+  --ducklake-data-path="s3://my-bucket/ducklens" \
+  --s3-region="us-east-1"
+```
+
+Alternatively, copy `.env.example` manually (`cp .env.example .env`) and run `./app key:generate`.
+
+### 2. Build Frontend & Start
 
 ```bash
 # Install frontend dependencies & build assets
 npm install
 npm run types:check && npm run build
 
-# Run database migrations & start the server (default http://localhost:8002)
-go build -o app .
-./app migrate --force
+# Start the server (default http://localhost:8002)
 ./app serve
 ```
 
@@ -73,6 +84,19 @@ python3 -m venv .venv
 ---
 
 ## Run with Docker
+
+### Ready-Made Docker Compose Presets
+
+Two presets are included under `deploy/` using the exact same single Docker image:
+
+- **Local Mode (`deploy/local/`):** SQLite + persistent local `.duckdb` workspace volume with disk quota protection:
+  ```bash
+  docker compose -f deploy/local/docker-compose.local.yml up --build
+  ```
+- **DuckLake Mode (`deploy/ducklake/`):** PostgreSQL (reused as the DuckLake metadata catalog by default) + MinIO S3-compatible object storage + spill-only DuckLens container:
+  ```bash
+  docker compose -f deploy/ducklake/docker-compose.ducklake.yml up --build
+  ```
 
 ### Standard Build & Run
 
@@ -113,6 +137,34 @@ docker run -p 8002:8002 \
 ---
 
 ## Configuration Reference
+
+### Pluggable Storage Backend (`DUCKLENS_STORAGE_MODE`)
+
+| Mode | Where Tables Live | Container Disk Protection | Best For |
+| --- | --- | --- | --- |
+| `local` *(default)* | `ws_<id>.duckdb` on local disk / volume | `DUCKDB_MAX_TEMP_SIZE` + `DUCKDB_MAX_WORKSPACE_MB` quota + `Statfs` free-disk floor + Workbench **Compact** / **Reset DB** | Laptop, single-node VPS, Fly volume |
+| `ducklake` | Metadata in Postgres/SQLite + Parquet data in `s3://` (AWS/R2/MinIO) | Container disk is **spill-only**, hard-capped by `DUCKDB_MAX_TEMP_SIZE` | Cloud Run, Kubernetes, multi-instance SaaS |
+| `memory` | In-memory only | Spill-only, hard-capped | CI tests, stateless demos |
+
+> **Fail-fast boot validation:** When `DUCKLENS_STORAGE_MODE=ducklake`, DuckLens validates at startup that `DUCKLAKE_DATA_PATH` (`s3://...`) and `DUCKLAKE_CATALOG_URL` (or `DATABASE_URL`) are configured, failing immediately with a clear message instead of mid-query.
+
+| Variable | Description | Default |
+| --- | --- | --- |
+| `DUCKLENS_STORAGE_MODE` | Active storage backend: `local`, `ducklake`, or `memory` | `local` |
+| `DUCKDB_MEMORY_LIMIT` | DuckDB per-session memory cap (`SET memory_limit`) | `4GB` |
+| `DUCKDB_TEMP_DIR` | Spill directory for out-of-core operations (`SET temp_directory`) | `storage/framework/duckdb_tmp` |
+| `DUCKDB_MAX_TEMP_SIZE` | Hard cap on spill directory size (`SET max_temp_directory_size`) | `2GB` |
+| `DUCKDB_WORKSPACES_DIR` | Directory holding per-workspace `ws_<id>.duckdb` files (`local` mode) | `storage/app/private/workspaces` |
+| `DUCKDB_MAX_WORKSPACE_MB` | Per-workspace disk quota in MB (`local` mode; `0` = unlimited) | `1024` |
+| `DUCKDB_MIN_FREE_DISK_MB` | Minimum free volume space floor in MB via `Statfs` (`local` mode; `0` = disabled) | `512` |
+| `DUCKLAKE_DATA_PATH` | Object-store base URI for DuckLake Parquet tables, e.g. `s3://bucket/ducklens` (required in `ducklake` mode) | _(blank)_ |
+| `DUCKLAKE_CATALOG_URL` | Optional DuckLake metadata catalog DB URL; defaults to `DATABASE_URL` when blank | _(uses `DATABASE_URL`)_ |
+| `DUCKLAKE_S3_REGION` | S3 region for DuckLake object storage | _(blank)_ |
+| `DUCKLAKE_S3_ENDPOINT` | Optional custom S3 endpoint (MinIO, Cloudflare R2, etc.) | _(blank)_ |
+| `DUCKLAKE_S3_URL_STYLE` | S3 URL style: `path` or `vhost` | _(blank)_ |
+| `DUCKLAKE_S3_ACCESS_KEY_ID` | Optional S3 access key ID (leave blank to use IAM / credential chain) | _(blank)_ |
+| `DUCKLAKE_S3_SECRET_ACCESS_KEY` | Optional S3 secret access key | _(blank)_ |
+| `DUCKLAKE_S3_USE_SSL` | Use HTTPS for DuckLake S3 endpoint (`false` for local HTTP MinIO) | `true` |
 
 ### Python Venv, Package Allowlist & Nexus / PyPI
 

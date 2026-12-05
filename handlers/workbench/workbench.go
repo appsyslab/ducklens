@@ -8,7 +8,9 @@ import (
 	"go.laravel.com/web"
 
 	"app/actions"
+	"app/duckengine"
 	"app/models"
+	"app/services"
 )
 
 type WorkbenchQuery struct {
@@ -24,8 +26,9 @@ type WorkbenchPage struct {
 	SavedQueries    []models.SavedQuery    `json:"savedQueries"`
 	Visualizations  []models.Visualization `json:"visualizations"`
 	Notebooks       []models.Notebook      `json:"notebooks"`
-	History         []models.QueryHistory  `json:"history"`
-	DemoPath        string                 `json:"demoPath"`
+	History         []models.QueryHistory   `json:"history"`
+	DemoPath        string                  `json:"demoPath"`
+	StorageStats    duckengine.StorageStats `json:"storageStats"`
 }
 
 func (WorkbenchPage) Component() string { return "Workbench" }
@@ -131,6 +134,7 @@ func Show(r *web.Request) *web.Response {
 	}
 
 	demoPath, _ := filepath.Abs("storage/demo/sales.csv")
+	storageStats, _ := services.From(r).DuckDB.StorageStats(activeWorkspace.ID)
 
 	return inertia.RenderPage(WorkbenchPage{
 		Workspaces:      workspaces,
@@ -143,5 +147,6 @@ func Show(r *web.Request) *web.Response {
 		Notebooks:       notebooks,
 		History:         history,
 		DemoPath:        demoPath,
+		StorageStats:    storageStats,
 	})
 }

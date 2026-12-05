@@ -14,8 +14,9 @@ import (
 )
 
 type ExportRequest struct {
-	SQL    string `json:"sql"`
-	Format string `json:"format"`
+	WorkspaceID *int64 `json:"workspace_id"`
+	SQL         string `json:"sql"`
+	Format      string `json:"format"`
 }
 
 func (f *ExportRequest) Rules() validation.Rules {
@@ -36,6 +37,9 @@ func Store(r *web.Request) *web.Response {
 	sc, err := actions.LoadUserContext(r, user.ID)
 	if err != nil {
 		return web.Fail(err)
+	}
+	if form.WorkspaceID != nil {
+		sc.WorkspaceID = actions.ResolveOwnedWorkspaceID(r, user.ID, *form.WorkspaceID)
 	}
 
 	if form.Format == "parquet" {

@@ -13,6 +13,7 @@ import (
 )
 
 type SummarizeSQLRequest struct {
+	WorkspaceID   *int64 `json:"workspace_id"`
 	SQL           string `json:"sql"`
 	SamplePercent int    `json:"sample_percent"`
 }
@@ -38,6 +39,9 @@ func Store(r *web.Request) *web.Response {
 	sc, err := actions.LoadUserContext(r, user.ID)
 	if err != nil {
 		return web.Fail(err)
+	}
+	if form.WorkspaceID != nil {
+		sc.WorkspaceID = actions.ResolveOwnedWorkspaceID(r, user.ID, *form.WorkspaceID)
 	}
 
 	result, err := services.From(r).DuckDB.SummarizeSQL(r, form.SQL, sc, form.SamplePercent)

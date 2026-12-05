@@ -1,0 +1,1513 @@
+import { Head, Link, router, usePage } from '@inertiajs/react';
+import {
+  Activity,
+  BarChart3,
+  BookOpen,
+  Bookmark,
+  BookmarkPlus,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Cloud,
+  Cpu,
+  Download,
+  FileSpreadsheet,
+  FolderKanban,
+  FolderOpen,
+  History,
+  Layers,
+  LayoutDashboard,
+  LineChart,
+  Loader2,
+  LogOut,
+  Moon,
+  Play,
+  Plus,
+  RefreshCw,
+  Sparkles,
+  Square,
+  Sun,
+  Table2,
+  Terminal,
+  Trash2,
+  Wand2,
+} from 'lucide-react';
+import { Suspense, lazy, useEffect, useState } from 'react';
+import AddSourceModal from '../components/AddSourceModal';
+import ChartView from '../components/ChartView';
+import DashboardView from '../components/DashboardView';
+import DataGrid from '../components/DataGrid';
+import S3ProfilesModal from '../components/S3ProfilesModal';
+import SummarizeView from '../components/SummarizeView';
+import UCConnectionsModal from '../components/UCConnectionsModal';
+import WorkspacesModal from '../components/WorkspacesModal';
+import { apiFetch, getXsrfToken } from '../lib/csrf';
+import { formatDuckSQL } from '../lib/formatSql';
+
+const SqlEditor = lazy(() => import('../components/SqlEditor'));
+const NotebookView = lazy(() => import('../components/NotebookView'));
+import type {
+  DataSource,
+  Notebook,
+  QueryHistoryItem,
+  QueryResult,
+  S3Profile,
+  SavedQuery,
+  SummaryResult,
+  UCConnection,
+  UCTableInfo,
+  User,
+  Visualization,
+  WorkbenchPageProps,
+  Workspace,
+} from '../types';
+
+type OutputTab = 'results' | 'sample' | 'summarize' | 'visualizations' | 'notebooks' | 'dashboard';
+
+type ActiveTarget =
+  | { kind: 'source'; source: DataSource }
+  | { kind: 'uc'; conn: UCConnection; schema: string; table: string }
+  | { kind: 'sql' };
+
+export default function Workbench({
+  workspaces: initialWorkspaces,
+  activeWorkspace,
+  sources: initialSources,
+  s3Profiles: initialProfiles,
+  ucConnections: initialUC,
+  savedQueries: initialSavedQueries,
+  visualizations: initialVisualizations,
+  notebooks: initialNotebooks,
+  history: initialHistory,
+  demoPath,
+}: WorkbenchPageProps) {
+  const { props } = usePage<{ auth?: { user?: User } }>();
+  const user = props.auth?.user;
+
+  const [dark, setDark] = useState(true);
+  const [workspaces, setWorkspaces] = useState<Workspace[]>(initialWorkspaces ?? []);
+  const [sources, setSources] = useState<DataSource[]>(initialSources ?? []);
+  const [s3Profiles, setS3Profiles] = useState<S3Profile[]>(initialProfiles ?? []);
+  const [ucConnections, setUCConnections] = useState<UCConnection[]>(initialUC ?? []);
+  const [savedQueries, setSavedQueries] = useState<SavedQuery[]>(initialSavedQueries ?? []);
+  const [visualizations, setVisualizations] = useState<Visualization[]>(initialVisualizations ?? []);
+  const [notebooks, setNotebooks] = useState<Notebook[]>(initialNotebooks ?? []);
+  const [activeNotebook, setActiveNotebook] = useState<Notebook | null>(initialNotebooks?.[0] ?? null);
+  const [history, setHistory] = useState<QueryHistoryItem[]>(initialHistory ?? []);
+
+  // Sync local state when switching workspaces via Inertia navigation
+  useEffect(() => {
+    setWorkspaces(initialWorkspaces ?? []);
+    setSources(initialSources ?? []);
+    setSavedQueries(initialSavedQueries ?? []);
+    setVisualizations(initialVisualizations ?? []);
+    setNotebooks(initialNotebooks ?? []);
+    setActiveNotebook(initialNotebooks?.[0] ?? null);
+    setHistory(initialHistory ?? []);
+    setSql('');
+    setQueryResult(null);
+    setSampleResult(null);
+    setSummaryResult(null);
+    setActiveSavedViz(null);
+    setSampleTarget(null);
+    setErrorMsg(null);
+  }, [activeWorkspace.id]);
+
+  // UC explorer state per connection id
+  const [expandedUC, setExpandedUC] = useState<Record<number, boolean>>({});
+  const [ucTables, setUCTables] = useState<Record<number, UCTableInfo[]>>({});
+  const [loadingUC, setLoadingUC] = useState<Record<number, boolean>>({});
+
+  const [sampleTarget, setSampleTarget] = useState<ActiveTarget | null>(null);
+  const [summaryTarget, setSummaryTarget] = useState<ActiveTarget>({ kind: 'sql' });
+  const [activeSavedViz, setActiveSavedViz] = useState<Visualization | null>(null);
+
+  const [sql, setSql] = useState('');
+  const [selectedSQL, setSelectedSQL] = useState('');
+  const [schemaMap, setSchemaMap] = useState<Record<string, string[]>>({});
+  const [activeQueryID, setActiveQueryID] = useState<string | null>(null);
+
+  const [activeTab, setActiveTab] = useState<OutputTab>('results');
+  const [queryResult, setQueryResult] = useState<QueryResult | null>(null);
+  const [sampleResult, setSampleResult] = useState<QueryResult | null>(null);
+  const [sampleOffset, setSampleOffset] = useState(0);
+  const [summaryResult, setSummaryResult] = useState<SummaryResult | null>(null);
+  const [samplePercent, setSamplePercent] = useState(100);
+
+  const [runningSQL, setRunningSQL] = useState(false);
+  const [loadingSample, setLoadingSample] = useState(false);
+  const [loadingSummary, setLoadingSummary] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [showAddSource, setShowAddSource] = useState(false);
+  const [showS3Modal, setShowS3Modal] = useState(false);
+  const [showUCModal, setShowUCModal] = useState(false);
+  const [showWorkspacesModal, setShowWorkspacesModal] = useState(false);
+
+  const [showSaveQueryForm, setShowSaveQueryForm] = useState(false);
+  const [saveQueryName, setSaveQueryName] = useState('');
+  const [savingQuery, setSavingQuery] = useState(false);
+
+  useEffect(() => {
+    setDark(document.documentElement.classList.contains('dark'));
+  }, []);
+
+  useEffect(() => {
+    if (sources.length === 0) {
+      setSchemaMap({});
+      return;
+    }
+    void apiFetch<{ tables?: Record<string, string[]> }>('/schema').then((res) => {
+      if (res.ok && res.data.tables) {
+        setSchemaMap(res.data.tables);
+      }
+    });
+  }, [sources]);
+
+  function toggleTheme() {
+    const next = !dark;
+    setDark(next);
+    document.documentElement.classList.toggle('dark', next);
+    try {
+      localStorage.setItem('duckdb-query-theme', next ? 'dark' : 'light');
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function resetEditorAndPanes() {
+    setSql('');
+    setQueryResult(null);
+    setSummaryResult(null);
+    setActiveSavedViz(null);
+    setErrorMsg(null);
+  }
+
+  function handleDatasetsLoaded(newSources: DataSource[]) {
+    setSources((prev) => [...prev, ...newSources]);
+    resetEditorAndPanes();
+    if (newSources[0]) {
+      void loadSample(newSources[0], 0);
+    }
+  }
+
+  async function runSQL(sqlToRun = sql) {
+    if (!sqlToRun.trim()) return;
+    const qid = `q_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    setActiveQueryID(qid);
+    setRunningSQL(true);
+    setErrorMsg(null);
+    setActiveSavedViz(null);
+    setActiveTab('results');
+
+    const res = await apiFetch<{
+      result?: QueryResult;
+      history?: QueryHistoryItem;
+      error?: string;
+    }>('/queries/execute', {
+      method: 'POST',
+      body: JSON.stringify({
+        workspace_id: activeWorkspace.id,
+        query_id: qid,
+        sql: sqlToRun,
+        max_rows: 1000,
+      }),
+    });
+
+    setRunningSQL(false);
+    setActiveQueryID(null);
+
+    if (res.data.history) {
+      setHistory((prev) => [res.data.history!, ...prev].slice(0, 25));
+    }
+
+    if (!res.ok || !res.data.result) {
+      setErrorMsg(res.data.error ?? 'Query failed.');
+      return;
+    }
+
+    setQueryResult(res.data.result);
+  }
+
+  async function saveCurrentQuery() {
+    if (!saveQueryName.trim() || !sql.trim()) return;
+    setSavingQuery(true);
+    setErrorMsg(null);
+
+    const snapshot = queryResult
+      ? JSON.stringify({
+          ...queryResult,
+          rows: queryResult.rows.slice(0, 100),
+        })
+      : '';
+
+    const res = await apiFetch<SavedQuery & { message?: string }>(
+      `/workspaces/${activeWorkspace.id}/saved-queries`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: saveQueryName.trim(),
+          sql,
+          result_snapshot_json: snapshot,
+        }),
+      },
+    );
+
+    setSavingQuery(false);
+    if (!res.ok) {
+      setErrorMsg(res.data.message ?? 'Failed to save query to workspace.');
+      return;
+    }
+
+    setSavedQueries((prev) => [res.data, ...prev]);
+    setSaveQueryName('');
+    setShowSaveQueryForm(false);
+  }
+
+  function openSavedQuery(sq: SavedQuery) {
+    setSql(sq.sql);
+    setErrorMsg(null);
+    setActiveSavedViz(null);
+    if (sq.result_snapshot_json) {
+      try {
+        const parsed = JSON.parse(sq.result_snapshot_json) as QueryResult;
+        setQueryResult(parsed);
+        setActiveTab('results');
+        return;
+      } catch {
+        // ignore invalid snapshot
+      }
+    }
+    setQueryResult(null);
+    setActiveTab('results');
+  }
+
+  async function deleteSavedQuery(id: number) {
+    const res = await apiFetch(`/saved-queries/${id}`, { method: 'DELETE' });
+    if (res.ok) {
+      setSavedQueries((prev) => prev.filter((q) => q.id !== id));
+    }
+  }
+
+  function openSavedVisualization(v: Visualization) {
+    setActiveSavedViz(v);
+    if (v.sql) setSql(v.sql);
+    setQueryResult(null);
+    setActiveTab('visualizations');
+  }
+
+  function openNotebook(nb: Notebook | null) {
+    setActiveNotebook(nb);
+    setActiveTab('notebooks');
+  }
+
+  async function deleteNotebook(id: number) {
+    const res = await apiFetch(`/notebooks/${id}`, { method: 'DELETE' });
+    if (res.ok) {
+      setNotebooks((prev) => prev.filter((n) => n.id !== id));
+      if (activeNotebook?.id === id) setActiveNotebook(null);
+    }
+  }
+
+  async function loadSample(source: DataSource, offset = 0) {
+    setSampleTarget({ kind: 'source', source });
+    setSampleOffset(offset);
+    setLoadingSample(true);
+    setErrorMsg(null);
+    setActiveTab('sample');
+
+    const res = await apiFetch<QueryResult & { error?: string }>(
+      `/sources/${source.id}/sample?limit=100&offset=${offset}`,
+    );
+
+    setLoadingSample(false);
+
+    if (!res.ok || res.data.error) {
+      setErrorMsg(res.data.error ?? `Failed to sample "${source.name}".`);
+      return;
+    }
+
+    setSampleResult(res.data);
+  }
+
+  async function loadUCSample(conn: UCConnection, schema: string, table: string, offset = 0) {
+    setSampleTarget({ kind: 'uc', conn, schema, table });
+    setSampleOffset(offset);
+    setLoadingSample(true);
+    setErrorMsg(null);
+    setActiveTab('sample');
+
+    const params = new URLSearchParams({
+      schema,
+      table,
+      limit: '100',
+      offset: String(offset),
+    });
+    const res = await apiFetch<QueryResult & { error?: string }>(
+      `/uc-connections/${conn.id}/sample?${params.toString()}`,
+    );
+
+    setLoadingSample(false);
+
+    if (!res.ok || res.data.error) {
+      setErrorMsg(res.data.error ?? `Failed to sample ${conn.name}.${schema}.${table}.`);
+      return;
+    }
+
+    setSampleResult(res.data);
+  }
+
+  async function summarizeSource(source: DataSource, pct = samplePercent) {
+    setSummaryTarget({ kind: 'source', source });
+    setLoadingSummary(true);
+    setErrorMsg(null);
+    setActiveTab('summarize');
+
+    const res = await apiFetch<SummaryResult & { error?: string }>(
+      `/sources/${source.id}/summarize`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ sample_percent: pct }),
+      },
+    );
+
+    setLoadingSummary(false);
+
+    if (!res.ok || res.data.error) {
+      setErrorMsg(res.data.error ?? `Failed to summarize "${source.name}".`);
+      return;
+    }
+
+    setSummaryResult(res.data);
+  }
+
+  async function summarizeUCTable(conn: UCConnection, schema: string, table: string, pct = samplePercent) {
+    setSummaryTarget({ kind: 'uc', conn, schema, table });
+    setLoadingSummary(true);
+    setErrorMsg(null);
+    setActiveTab('summarize');
+
+    const res = await apiFetch<SummaryResult & { error?: string }>(
+      `/uc-connections/${conn.id}/summarize`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ schema, table, sample_percent: pct }),
+      },
+    );
+
+    setLoadingSummary(false);
+
+    if (!res.ok || res.data.error) {
+      setErrorMsg(res.data.error ?? `Failed to summarize ${conn.name}.${schema}.${table}.`);
+      return;
+    }
+
+    setSummaryResult(res.data);
+  }
+
+  async function summarizeCurrentSQL(pct = samplePercent) {
+    if (!sql.trim()) return;
+    setSummaryTarget({ kind: 'sql' });
+    setLoadingSummary(true);
+    setErrorMsg(null);
+    setActiveTab('summarize');
+
+    const res = await apiFetch<SummaryResult & { error?: string }>('/queries/summarize', {
+      method: 'POST',
+      body: JSON.stringify({ sql, sample_percent: pct }),
+    });
+
+    setLoadingSummary(false);
+
+    if (!res.ok || res.data.error) {
+      setErrorMsg(res.data.error ?? 'Failed to summarize SQL query.');
+      return;
+    }
+
+    setSummaryResult(res.data);
+  }
+
+  async function fetchUCTables(conn: UCConnection) {
+    setLoadingUC((prev) => ({ ...prev, [conn.id]: true }));
+    setErrorMsg(null);
+
+    const res = await apiFetch<{ tables?: UCTableInfo[]; error?: string }>(
+      `/uc-connections/${conn.id}/tables`,
+    );
+
+    setLoadingUC((prev) => ({ ...prev, [conn.id]: false }));
+
+    if (!res.ok || res.data.error) {
+      setErrorMsg(res.data.error ?? `Failed to load tables for Unity Catalog "${conn.name}".`);
+      return;
+    }
+
+    setUCTables((prev) => ({ ...prev, [conn.id]: res.data.tables ?? [] }));
+    setExpandedUC((prev) => ({ ...prev, [conn.id]: true }));
+  }
+
+  function toggleUCConnection(conn: UCConnection) {
+    const isOpen = !!expandedUC[conn.id];
+    if (isOpen) {
+      setExpandedUC((prev) => ({ ...prev, [conn.id]: false }));
+      return;
+    }
+    setExpandedUC((prev) => ({ ...prev, [conn.id]: true }));
+    if (!ucTables[conn.id]) {
+      void fetchUCTables(conn);
+    }
+  }
+
+  async function cancelActiveQuery() {
+    if (!activeQueryID) return;
+    await apiFetch('/queries/cancel', {
+      method: 'POST',
+      body: JSON.stringify({ query_id: activeQueryID }),
+    });
+  }
+
+  async function exportQuery(format: 'csv' | 'json' | 'parquet') {
+    if (!sql.trim()) return;
+    setErrorMsg(null);
+
+    const res = await fetch('/queries/export', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-XSRF-TOKEN': getXsrfToken(),
+      },
+      credentials: 'same-origin',
+      body: JSON.stringify({ sql, format }),
+    });
+
+    if (!res.ok) {
+      const errData = (await res.json().catch(() => ({}))) as { error?: string };
+      setErrorMsg(errData.error ?? 'Export failed.');
+      return;
+    }
+
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `duckdb-export.${format}`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function deleteSource(source: DataSource) {
+    const res = await apiFetch(`/sources/${source.id}`, { method: 'DELETE' });
+    if (res.ok) {
+      setSources((prev) => prev.filter((s) => s.id !== source.id));
+      if (sampleTarget?.kind === 'source' && sampleTarget.source.id === source.id) {
+        setSampleTarget(null);
+        setSampleResult(null);
+      }
+    }
+  }
+
+  async function loadDemoSource() {
+    setErrorMsg(null);
+    const res = await apiFetch<DataSource & { message?: string }>('/sources', {
+      method: 'POST',
+      body: JSON.stringify({
+        workspace_id: activeWorkspace.id,
+        name: 'demo_sales',
+        path: demoPath,
+        source_type: 'local',
+        format: 'csv',
+      }),
+    });
+    if (res.ok) {
+      handleDatasetsLoaded([res.data]);
+    } else {
+      setErrorMsg(res.data.message ?? 'Could not register demo dataset.');
+    }
+  }
+
+  function rerunSummary() {
+    if (summaryTarget.kind === 'source') {
+      void summarizeSource(summaryTarget.source, samplePercent);
+    } else if (summaryTarget.kind === 'uc') {
+      void summarizeUCTable(summaryTarget.conn, summaryTarget.schema, summaryTarget.table, samplePercent);
+    } else {
+      void summarizeCurrentSQL(samplePercent);
+    }
+  }
+
+  function pageSample(nextOffset: number) {
+    if (!sampleTarget) return;
+    if (sampleTarget.kind === 'source') {
+      void loadSample(sampleTarget.source, nextOffset);
+    } else if (sampleTarget.kind === 'uc') {
+      void loadUCSample(sampleTarget.conn, sampleTarget.schema, sampleTarget.table, nextOffset);
+    }
+  }
+
+  function switchWorkspace(ws: Workspace) {
+    setShowWorkspacesModal(false);
+    router.get('/workbench', { workspace: ws.id }, { preserveScroll: true });
+  }
+
+  const sampleLabel =
+    sampleTarget?.kind === 'source'
+      ? sampleTarget.source.name
+      : sampleTarget?.kind === 'uc'
+        ? `${sampleTarget.conn.name}.${sampleTarget.schema}.${sampleTarget.table}`
+        : '';
+
+  const summaryLabel =
+    summaryTarget.kind === 'source'
+      ? summaryTarget.source.name
+      : summaryTarget.kind === 'uc'
+        ? `${summaryTarget.conn.name}.${summaryTarget.schema}.${summaryTarget.table}`
+        : 'SQL Query';
+
+  return (
+    <>
+      <Head title={`${activeWorkspace.name} — Workbench`} />
+      <div className="flex h-screen flex-col cyber-bg text-slate-900 dark:text-slate-100 overflow-hidden">
+        {/* Futuristic Top Command Bar */}
+        <header className="flex h-13 shrink-0 items-center justify-between border-b border-slate-200/80 dark:border-white/[0.08] glass-panel px-4 z-20">
+          <div className="flex items-center gap-3">
+            <Link
+              href="/"
+              className="flex items-center gap-2.5 group"
+              title="Back to DuckLens Home"
+            >
+              <div className="h-8 w-8 rounded-xl bg-gradient-to-br from-cyan-400 via-sky-500 to-indigo-600 flex items-center justify-center text-slate-950 shadow-[0_0_20px_rgba(34,211,238,0.4)] group-hover:scale-105 transition">
+                <Cpu className="h-4.5 w-4.5" />
+              </div>
+              <span className="font-display text-sm font-bold tracking-tight text-slate-900 dark:text-white">
+                Duck<span className="text-cyan-600 dark:text-cyan-400">Lens</span>
+              </span>
+            </Link>
+            <div className="flex items-center gap-2.5">
+
+              <span className="text-slate-300 dark:text-white/15">/</span>
+
+              {/* Active Workspace Switcher */}
+              <button
+                type="button"
+                onClick={() => setShowWorkspacesModal(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-500/35 bg-indigo-500/10 hover:bg-indigo-500/20 px-2.5 py-1 text-xs font-semibold text-indigo-700 dark:text-indigo-200 transition cursor-pointer"
+              >
+                <FolderKanban className="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-400" />
+                <span className="max-w-[160px] truncate">{activeWorkspace.name}</span>
+                <ChevronDown className="h-3 w-3 opacity-70" />
+              </button>
+
+              <span className="hidden lg:inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[10px] font-medium text-emerald-600 dark:text-emerald-300">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                ENGINE ONLINE
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowUCModal(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-orange-500/30 bg-orange-500/10 hover:bg-orange-500/20 px-3 py-1.5 text-xs font-medium text-orange-700 dark:text-orange-300 transition cursor-pointer"
+            >
+              <Layers className="h-3.5 w-3.5 text-orange-500 dark:text-orange-400" />
+              Unity Catalog
+              {ucConnections.length > 0 && (
+                <span className="rounded-full bg-orange-500/20 px-1.5 font-mono text-[10px]">
+                  {ucConnections.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowS3Modal(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300/80 dark:border-white/10 bg-white/60 dark:bg-white/[0.04] hover:bg-white dark:hover:bg-white/[0.08] px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 transition cursor-pointer"
+            >
+              <Cloud className="h-3.5 w-3.5 text-cyan-500 dark:text-cyan-400" />
+              S3 Secrets
+              {s3Profiles.length > 0 && (
+                <span className="rounded-full bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 px-1.5 font-mono text-[10px]">
+                  {s3Profiles.length}
+                </span>
+              )}
+            </button>
+
+            <Link
+              href="/admin/observability"
+              title="OpenTelemetry & Observability"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300/80 dark:border-white/10 bg-white/60 dark:bg-white/[0.04] hover:bg-white dark:hover:bg-white/[0.08] px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 transition"
+            >
+              <Activity className="h-3.5 w-3.5 text-emerald-500 dark:text-emerald-400" />
+              <span className="hidden sm:inline">Observability</span>
+            </Link>
+
+            <button
+              type="button"
+              onClick={toggleTheme}
+              title="Toggle theme"
+              className="rounded-xl border border-slate-300/80 dark:border-white/10 bg-white/60 dark:bg-white/[0.04] p-1.5 text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-white/[0.08] cursor-pointer"
+            >
+              {dark ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4 text-indigo-600" />}
+            </button>
+
+            <div className="h-4 w-px bg-slate-300 dark:bg-white/10 mx-1" />
+
+            <span className="text-xs font-medium text-slate-600 dark:text-slate-300 hidden md:inline">
+              {user?.name ?? user?.email}
+            </span>
+            <button
+              type="button"
+              onClick={() => router.post('/logout')}
+              title="Sign out"
+              className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs text-slate-500 dark:text-slate-400 hover:bg-rose-500/10 hover:text-rose-500 dark:hover:text-rose-400 transition cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </header>
+
+        {/* Main Cockpit Grid */}
+        <div className="flex flex-1 min-h-0 gap-3 p-3">
+          {/* Left Glass Sidebar */}
+          <aside className="flex w-80 shrink-0 flex-col rounded-2xl border border-slate-200/80 dark:border-white/[0.08] glass-panel overflow-hidden shadow-xl">
+            <div className="flex-1 overflow-auto divide-y divide-slate-200/70 dark:divide-white/[0.07]">
+              {/* Section 1: Local, ZIP & S3 Sources */}
+              <div className="p-3">
+                <div className="flex items-center justify-between mb-2.5">
+                  <span className="font-mono text-[10px] font-semibold uppercase tracking-widest text-slate-500 dark:text-cyan-400/80">
+                    Datasets ({sources.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddSource(true)}
+                    className="inline-flex items-center gap-1 rounded-lg neon-cyan-btn px-2 py-1 text-[11px] font-semibold text-slate-950 transition cursor-pointer"
+                  >
+                    <Plus className="h-3 w-3" />
+                    Add / ZIP
+                  </button>
+                </div>
+
+                <div className="space-y-1.5">
+                  {sources.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-slate-300 dark:border-white/15 bg-slate-50/50 dark:bg-white/[0.02] p-3.5 text-center space-y-2.5">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Load local files via Finder, upload a <code className="text-cyan-400">.zip</code>, or mount S3.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={loadDemoSource}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/30 bg-cyan-500/10 hover:bg-cyan-500/20 px-3 py-1.5 text-xs font-medium text-cyan-700 dark:text-cyan-300 cursor-pointer"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        Load Demo Sales CSV
+                      </button>
+                    </div>
+                  ) : (
+                    sources.map((src) => {
+                      const isSelected =
+                        sampleTarget?.kind === 'source' && sampleTarget.source.id === src.id;
+                      return (
+                        <div
+                          key={src.id}
+                          className={`group rounded-xl border px-2.5 py-2 transition ${
+                            isSelected
+                              ? 'border-cyan-500/50 bg-cyan-500/10 shadow-[0_0_16px_rgba(34,211,238,0.12)]'
+                              : 'border-transparent hover:border-slate-200 dark:hover:border-white/10 hover:bg-slate-100/70 dark:hover:bg-white/[0.04]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <button
+                              type="button"
+                              onClick={() => void loadSample(src, 0)}
+                              className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
+                            >
+                              {src.source_type === 's3' ? (
+                                <Cloud className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                              ) : (
+                                <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                              )}
+                              <span className="truncate font-mono text-xs font-semibold text-slate-900 dark:text-white">
+                                {src.name}
+                              </span>
+                            </button>
+                            <span className="rounded bg-slate-200/80 dark:bg-white/10 px-1.5 py-0.5 font-mono text-[9px] uppercase text-slate-600 dark:text-slate-300">
+                              {src.format}
+                            </span>
+                          </div>
+
+                          <p
+                            className="mt-1 truncate font-mono text-[10px] text-slate-400 dark:text-slate-500"
+                            title={src.path}
+                          >
+                            {src.path}
+                          </p>
+
+                          <div className="mt-2 flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => void loadSample(src, 0)}
+                              className="rounded-md border border-slate-200 dark:border-white/10 bg-white/80 dark:bg-black/30 px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-300 hover:border-cyan-400 hover:text-cyan-600 dark:hover:text-cyan-300 cursor-pointer"
+                            >
+                              Sample
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void summarizeSource(src)}
+                              className="rounded-md border border-slate-200 dark:border-white/10 bg-white/80 dark:bg-black/30 px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-300 hover:border-amber-400 hover:text-amber-600 dark:hover:text-amber-300 cursor-pointer"
+                            >
+                              Summarize
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSql(`SELECT *\nFROM "${src.name}"\nLIMIT 100;`)}
+                              className="rounded-md border border-slate-200 dark:border-white/10 bg-white/80 dark:bg-black/30 px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-300 hover:border-cyan-400 cursor-pointer"
+                            >
+                              SQL
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void deleteSource(src)}
+                              title="Remove source"
+                              className="ml-auto rounded p-0.5 text-slate-400 hover:text-rose-400 opacity-0 group-hover:opacity-100 transition cursor-pointer"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              {/* Section 2: Workspace Saved Assets (Queries, Results, Visualizations, Notebooks) */}
+              <div className="p-3 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-[10px] font-semibold uppercase tracking-widest text-indigo-600 dark:text-indigo-400">
+                    Workspace Assets ({savedQueries.length + visualizations.length + notebooks.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => openNotebook(null)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/30 bg-indigo-500/10 hover:bg-indigo-500/20 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300 cursor-pointer"
+                  >
+                    <Plus className="h-3 w-3" />
+                    Notebook
+                  </button>
+                </div>
+
+                {savedQueries.length === 0 && visualizations.length === 0 && notebooks.length === 0 ? (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Save queries, visualizations, or Jupyter notebooks in{' '}
+                    <span className="font-semibold text-slate-700 dark:text-slate-200">
+                      {activeWorkspace.name}
+                    </span>
+                    .
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {notebooks.map((nb) => (
+                      <div
+                        key={`nb-${nb.id}`}
+                        className={`group flex items-center justify-between rounded-lg border px-2 py-1.5 transition ${
+                          activeTab === 'notebooks' && activeNotebook?.id === nb.id
+                            ? 'border-cyan-500/40 bg-cyan-500/10'
+                            : 'border-transparent hover:border-cyan-500/30 hover:bg-cyan-500/10'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => openNotebook(nb)}
+                          className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
+                        >
+                          <BookOpen className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-medium text-slate-900 dark:text-white">
+                              {nb.name}
+                            </p>
+                            <p className="truncate font-mono text-[10px] text-slate-400">
+                              Jupyter Notebook (.ipynb)
+                            </p>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void deleteNotebook(nb.id)}
+                          className="rounded p-0.5 text-slate-400 hover:text-rose-400 opacity-0 group-hover:opacity-100 cursor-pointer"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    ))}
+                    {savedQueries.map((sq) => (
+                      <div
+                        key={`sq-${sq.id}`}
+                        className="group flex items-center justify-between rounded-lg border border-transparent hover:border-indigo-500/30 hover:bg-indigo-500/10 px-2 py-1.5 transition"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => openSavedQuery(sq)}
+                          className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
+                        >
+                          <Bookmark className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-medium text-slate-900 dark:text-white">
+                              {sq.name}
+                            </p>
+                            <p className="truncate font-mono text-[10px] text-slate-400">
+                              {sq.result_snapshot_json ? 'Query + Result' : 'Query'}
+                            </p>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void deleteSavedQuery(sq.id)}
+                          className="rounded p-0.5 text-slate-400 hover:text-rose-400 opacity-0 group-hover:opacity-100 cursor-pointer"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    ))}
+
+                    {visualizations.map((v) => (
+                      <div
+                        key={`viz-${v.id}`}
+                        className="group flex items-center justify-between rounded-lg border border-transparent hover:border-amber-500/30 hover:bg-amber-500/10 px-2 py-1.5 transition"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => openSavedVisualization(v)}
+                          className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
+                        >
+                          <LineChart className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-medium text-slate-900 dark:text-white">
+                              {v.name}
+                            </p>
+                            <p className="truncate font-mono text-[10px] text-slate-400">
+                              {v.chart_type.toUpperCase()} · {v.x_column} / {v.y_column}
+                            </p>
+                          </div>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Section 3: Databricks Unity Catalog Explorer */}
+              <div className="p-3">
+                <div className="flex items-center justify-between mb-2.5">
+                  <span className="font-mono text-[10px] font-semibold uppercase tracking-widest text-orange-600 dark:text-orange-400/90">
+                    Unity Catalog ({ucConnections.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowUCModal(true)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-orange-500/30 bg-orange-500/10 hover:bg-orange-500/20 px-2 py-1 text-[11px] font-semibold text-orange-700 dark:text-orange-300 transition cursor-pointer"
+                  >
+                    <Plus className="h-3 w-3" />
+                    Attach
+                  </button>
+                </div>
+
+                {ucConnections.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-orange-500/25 bg-orange-500/[0.04] p-3 text-center">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Attach Databricks UC to browse Delta tables and run <code className="text-orange-400">SUMMARIZE</code>.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {ucConnections.map((conn) => {
+                      const isOpen = !!expandedUC[conn.id];
+                      const tables = ucTables[conn.id] ?? [];
+                      const isLoading = !!loadingUC[conn.id];
+
+                      const grouped = tables.reduce<Record<string, UCTableInfo[]>>((acc, t) => {
+                        (acc[t.schema] ??= []).push(t);
+                        return acc;
+                      }, {});
+
+                      return (
+                        <div
+                          key={conn.id}
+                          className="rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white/50 dark:bg-black/25 overflow-hidden"
+                        >
+                          <div className="flex items-center justify-between px-2.5 py-2">
+                            <button
+                              type="button"
+                              onClick={() => toggleUCConnection(conn)}
+                              className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer"
+                            >
+                              {isOpen ? (
+                                <ChevronDown className="h-3.5 w-3.5 text-orange-400 shrink-0" />
+                              ) : (
+                                <ChevronRight className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                              )}
+                              <Layers className="h-3.5 w-3.5 text-orange-500 shrink-0" />
+                              <span className="truncate font-mono text-xs font-semibold text-slate-900 dark:text-white">
+                                {conn.name}
+                              </span>
+                              <span className="rounded bg-orange-500/15 px-1.5 py-0.5 font-mono text-[9px] text-orange-600 dark:text-orange-300">
+                                {conn.catalog_name}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void fetchUCTables(conn)}
+                              title="Refresh catalog tables"
+                              className="rounded p-1 text-slate-400 hover:text-cyan-400 cursor-pointer"
+                            >
+                              <RefreshCw className={`h-3 w-3 ${isLoading ? 'animate-spin text-cyan-400' : ''}`} />
+                            </button>
+                          </div>
+
+                          {isOpen && (
+                            <div className="border-t border-slate-200/70 dark:border-white/[0.06] px-2.5 py-2 space-y-2 max-h-60 overflow-auto">
+                              {isLoading ? (
+                                <p className="font-mono text-[11px] text-cyan-500 animate-pulse py-1">
+                                  Loading UC metadata...
+                                </p>
+                              ) : tables.length === 0 ? (
+                                <p className="text-[11px] text-slate-400 py-1">
+                                  No tables found in catalog.
+                                </p>
+                              ) : (
+                                Object.entries(grouped).map(([schemaName, schemaTables]) => (
+                                  <div key={schemaName} className="space-y-1">
+                                    <p className="font-mono text-[10px] font-semibold text-slate-400 uppercase tracking-wider">
+                                      {schemaName}
+                                    </p>
+                                    {schemaTables.map((tbl) => (
+                                      <div
+                                        key={`${schemaName}.${tbl.name}`}
+                                        className="rounded-lg border border-transparent hover:border-white/10 hover:bg-white/[0.04] px-2 py-1.5"
+                                      >
+                                        <div className="flex items-center gap-1.5">
+                                          <Table2 className="h-3 w-3 text-cyan-400 shrink-0" />
+                                          <span className="truncate font-mono text-[11px] text-slate-800 dark:text-slate-200">
+                                            {tbl.name}
+                                          </span>
+                                        </div>
+                                        <div className="mt-1 flex items-center gap-1 pl-4">
+                                          <button
+                                            type="button"
+                                            onClick={() => void loadUCSample(conn, schemaName, tbl.name, 0)}
+                                            className="rounded border border-slate-200 dark:border-white/10 px-1.5 py-0.5 text-[9px] text-slate-600 dark:text-slate-300 hover:border-cyan-400 cursor-pointer"
+                                          >
+                                            Sample
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => void summarizeUCTable(conn, schemaName, tbl.name)}
+                                            className="rounded border border-slate-200 dark:border-white/10 px-1.5 py-0.5 text-[9px] text-slate-600 dark:text-slate-300 hover:border-amber-400 cursor-pointer"
+                                          >
+                                            Summarize
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setSql(
+                                                `SELECT *\nFROM "${conn.name}"."${schemaName}"."${tbl.name}"\nLIMIT 100;`,
+                                              )
+                                            }
+                                            className="rounded border border-slate-200 dark:border-white/10 px-1.5 py-0.5 text-[9px] text-slate-600 dark:text-slate-300 hover:border-cyan-400 cursor-pointer"
+                                          >
+                                            SQL
+                                          </button>
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                ))
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Recent Query Log */}
+            <div className="border-t border-slate-200/80 dark:border-white/[0.08] h-36 flex flex-col shrink-0">
+              <div className="flex items-center gap-1.5 px-3.5 py-2 border-b border-slate-200/70 dark:border-white/[0.06]">
+                <History className="h-3.5 w-3.5 text-cyan-500 dark:text-cyan-400" />
+                <span className="font-mono text-[10px] font-semibold uppercase tracking-widest text-slate-500 dark:text-slate-400">
+                  Query Log
+                </span>
+              </div>
+              <div className="flex-1 overflow-auto p-1.5 space-y-1">
+                {history.length === 0 ? (
+                  <p className="px-2 py-4 text-center text-[11px] text-slate-400">
+                    No executions in this workspace.
+                  </p>
+                ) : (
+                  history.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setSql(item.sql)}
+                      className="w-full rounded-lg px-2 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-white/[0.05] transition cursor-pointer"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                            item.status === 'ok'
+                              ? 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)]'
+                              : 'bg-rose-500 shadow-[0_0_6px_rgba(244,63,94,0.8)]'
+                          }`}
+                        />
+                        <span className="truncate font-mono text-[11px] text-slate-800 dark:text-slate-200">
+                          {item.sql.replace(/\s+/g, ' ')}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 pl-3 font-mono text-[10px] text-slate-400">
+                        {item.status === 'ok'
+                          ? `${item.row_count} rows · ${item.duration_ms}ms`
+                          : 'Execution Error'}
+                      </div>
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          </aside>
+
+          {/* Right Main Telemetry Workspace */}
+          <main className="flex flex-1 flex-col gap-3 min-w-0 min-h-0">
+            {/* SQL Command Console (hidden while authoring full-height Notebook or viewing Dashboard) */}
+            {activeTab !== 'notebooks' && activeTab !== 'dashboard' && (
+            <section className="flex flex-col rounded-2xl border border-slate-200/80 dark:border-white/[0.08] glass-panel h-64 shrink-0 overflow-hidden shadow-xl">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 dark:border-white/[0.08] bg-slate-50/70 dark:bg-white/[0.02] px-4 py-2">
+                <div className="flex items-center gap-2">
+                  <Terminal className="h-3.5 w-3.5 text-cyan-500 dark:text-cyan-400 hidden sm:block" />
+                  <button
+                    type="button"
+                    onClick={() => void runSQL(selectedSQL || sql)}
+                    disabled={runningSQL || !sql.trim()}
+                    className="inline-flex items-center gap-1.5 rounded-xl neon-cyan-btn disabled:opacity-50 px-3.5 py-1.5 text-xs font-semibold text-slate-950 transition cursor-pointer"
+                  >
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                    {runningSQL ? 'Executing...' : selectedSQL ? 'Run Selection' : 'Run SQL'}
+                  </button>
+
+                  {runningSQL && (
+                    <button
+                      type="button"
+                      onClick={() => void cancelActiveQuery()}
+                      className="inline-flex items-center gap-1 rounded-xl border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 px-2.5 py-1.5 text-xs font-semibold text-rose-600 dark:text-rose-300 cursor-pointer"
+                    >
+                      <Square className="h-3 w-3 fill-current" />
+                      Cancel
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => void summarizeCurrentSQL()}
+                    disabled={loadingSummary || !sql.trim()}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 disabled:opacity-50 px-3 py-1.5 text-xs font-semibold text-amber-700 dark:text-amber-300 transition cursor-pointer"
+                  >
+                    {loadingSummary ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Activity className="h-3.5 w-3.5" />
+                    )}
+                    {loadingSummary ? 'Summarizing...' : 'Summarize SQL'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setSql(formatDuckSQL(sql))}
+                    disabled={!sql.trim()}
+                    title="Format SQL (⌘/Ctrl + Shift + F)"
+                    className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-white/10 bg-white/60 dark:bg-white/[0.04] disabled:opacity-40 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-cyan-400 cursor-pointer"
+                  >
+                    <Wand2 className="h-3.5 w-3.5" />
+                    Format
+                  </button>
+
+                  {showSaveQueryForm ? (
+                    <div className="inline-flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={saveQueryName}
+                        onChange={(e) => setSaveQueryName(e.target.value)}
+                        placeholder="Query asset name..."
+                        autoFocus
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') void saveCurrentQuery();
+                          if (e.key === 'Escape') setShowSaveQueryForm(false);
+                        }}
+                        className="w-40 rounded-lg border border-indigo-400/50 bg-white dark:bg-black/40 px-2.5 py-1 text-xs focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void saveCurrentQuery()}
+                        disabled={savingQuery || !saveQueryName.trim()}
+                        className="rounded-lg bg-indigo-500 hover:bg-indigo-400 disabled:opacity-50 px-2.5 py-1 text-xs font-semibold text-white cursor-pointer"
+                      >
+                        {savingQuery ? '...' : 'Save'}
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setShowSaveQueryForm(true)}
+                      disabled={!sql.trim()}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-500/35 bg-indigo-500/10 hover:bg-indigo-500/20 disabled:opacity-40 px-2.5 py-1.5 text-xs font-medium text-indigo-700 dark:text-indigo-300 transition cursor-pointer"
+                    >
+                      <BookmarkPlus className="h-3.5 w-3.5" />
+                      Save Asset
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void exportQuery('csv')}
+                    disabled={!sql.trim()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 bg-white/60 dark:bg-white/[0.04] disabled:opacity-40 px-2 py-1 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:border-cyan-400 cursor-pointer"
+                  >
+                    <Download className="h-3 w-3" />
+                    CSV
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void exportQuery('json')}
+                    disabled={!sql.trim()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 bg-white/60 dark:bg-white/[0.04] disabled:opacity-40 px-2 py-1 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:border-cyan-400 cursor-pointer"
+                  >
+                    <Download className="h-3 w-3" />
+                    JSON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void exportQuery('parquet')}
+                    disabled={!sql.trim()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 disabled:opacity-40 px-2 py-1 text-[11px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                  >
+                    <Download className="h-3 w-3" />
+                    Parquet
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 min-h-0">
+                <Suspense
+                  fallback={
+                    <div className="flex h-full items-center justify-center font-mono text-xs text-slate-400">
+                      Loading SQL editor...
+                    </div>
+                  }
+                >
+                  <SqlEditor
+                    value={sql}
+                    onChange={setSql}
+                    onRun={(q) => void runSQL(q)}
+                    onSelectionChange={setSelectedSQL}
+                    schema={schemaMap}
+                    dark={dark}
+                  />
+                </Suspense>
+              </div>
+            </section>
+            )}
+
+            {/* Error Telemetry Banner */}
+            {errorMsg && (
+              <div className="shrink-0 rounded-xl border border-rose-500/40 bg-rose-500/15 backdrop-blur-md px-4 py-2.5 font-mono text-xs text-rose-700 dark:text-rose-200 shadow-lg">
+                {errorMsg}
+              </div>
+            )}
+
+            {/* Output Telemetry Deck */}
+            <section className="flex flex-1 flex-col min-h-0 rounded-2xl border border-slate-200/80 dark:border-white/[0.08] glass-panel overflow-hidden shadow-xl">
+              <div className="flex items-center justify-between border-b border-slate-200/80 dark:border-white/[0.08] bg-slate-50/70 dark:bg-white/[0.02] px-4">
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('results')}
+                    className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition cursor-pointer ${
+                      activeTab === 'results'
+                        ? 'border-cyan-400 text-slate-900 dark:text-white'
+                        : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    <Table2 className="h-3.5 w-3.5 text-cyan-500 dark:text-cyan-400" />
+                    SQL Results
+                    {queryResult && (
+                      <span className="rounded-md bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] text-cyan-700 dark:text-cyan-300">
+                        {queryResult.row_count}
+                        {queryResult.truncated ? '+' : ''}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('sample')}
+                    className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition cursor-pointer ${
+                      activeTab === 'sample'
+                        ? 'border-cyan-400 text-slate-900 dark:text-white'
+                        : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    <FileSpreadsheet className="h-3.5 w-3.5 text-amber-500 dark:text-amber-400" />
+                    Sample Data
+                    {sampleLabel && (
+                      <span className="rounded-md bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-700 dark:text-amber-300 max-w-[180px] truncate">
+                        {sampleLabel}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('summarize')}
+                    className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition cursor-pointer ${
+                      activeTab === 'summarize'
+                        ? 'border-cyan-400 text-slate-900 dark:text-white'
+                        : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {loadingSummary ? (
+                      <Loader2 className="h-3.5 w-3.5 text-cyan-400 animate-spin" />
+                    ) : (
+                      <BarChart3 className="h-3.5 w-3.5 text-emerald-500 dark:text-emerald-400" />
+                    )}
+                    Summarize Profile
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('visualizations')}
+                    className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition cursor-pointer ${
+                      activeTab === 'visualizations'
+                        ? 'border-cyan-400 text-slate-900 dark:text-white'
+                        : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    <LineChart className="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-400" />
+                    Visualizations
+                    {visualizations.length > 0 && (
+                      <span className="rounded-md bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] text-indigo-700 dark:text-indigo-300">
+                        {visualizations.length}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('notebooks')}
+                    className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition cursor-pointer ${
+                      activeTab === 'notebooks'
+                        ? 'border-cyan-400 text-slate-900 dark:text-white'
+                        : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    <BookOpen className="h-3.5 w-3.5 text-cyan-500 dark:text-cyan-400" />
+                    Notebooks
+                    {notebooks.length > 0 && (
+                      <span className="rounded-md bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] text-cyan-700 dark:text-cyan-300">
+                        {notebooks.length}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('dashboard')}
+                    className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition cursor-pointer ${
+                      activeTab === 'dashboard'
+                        ? 'border-cyan-400 text-slate-900 dark:text-white'
+                        : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    <LayoutDashboard className="h-3.5 w-3.5 text-amber-500 dark:text-amber-400" />
+                    Dashboard
+                  </button>
+                </div>
+
+                {activeTab === 'results' && queryResult && (
+                  <span className="font-mono text-[11px] text-cyan-600 dark:text-cyan-300">
+                    {queryResult.duration_ms}ms
+                    {queryResult.truncated ? ' · Capped at 1,000 rows' : ''}
+                  </span>
+                )}
+
+                {activeTab === 'sample' && sampleTarget && sampleTarget.kind !== 'sql' && (
+                  <div className="flex items-center gap-2 text-xs">
+                    <button
+                      type="button"
+                      disabled={sampleOffset === 0 || loadingSample}
+                      onClick={() => pageSample(Math.max(0, sampleOffset - 100))}
+                      className="rounded-lg border border-slate-200 dark:border-white/10 p-1 disabled:opacity-40 hover:border-cyan-400 cursor-pointer"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                    </button>
+                    <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                      Rows {sampleOffset + 1}–{sampleOffset + (sampleResult?.row_count ?? 0)}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={(sampleResult?.row_count ?? 0) < 100 || loadingSample}
+                      onClick={() => pageSample(sampleOffset + 100)}
+                      className="rounded-lg border border-slate-200 dark:border-white/10 p-1 disabled:opacity-40 hover:border-cyan-400 cursor-pointer"
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex-1 min-h-0">
+                {activeTab === 'results' && (
+                  <DataGrid
+                    columns={queryResult?.columns ?? []}
+                    rows={queryResult?.rows ?? []}
+                    emptyMessage="Run a SQL query (⌘/Ctrl + Enter) to see results here."
+                  />
+                )}
+
+                {activeTab === 'sample' && (
+                  <DataGrid
+                    columns={sampleResult?.columns ?? []}
+                    rows={sampleResult?.rows ?? []}
+                    emptyMessage={
+                      loadingSample
+                        ? 'Streaming sample rows from DuckDB...'
+                        : 'Select any dataset or Unity Catalog table to preview sample rows.'
+                    }
+                  />
+                )}
+
+                {activeTab === 'summarize' && (
+                  <SummarizeView
+                    summary={summaryResult}
+                    loading={loadingSummary}
+                    label={summaryLabel}
+                    samplePercent={samplePercent}
+                    onSamplePercentChange={setSamplePercent}
+                    onRerun={rerunSummary}
+                  />
+                )}
+
+                {activeTab === 'visualizations' && (
+                  <ChartView
+                    workspaceId={activeWorkspace.id}
+                    sql={sql}
+                    queryResult={queryResult}
+                    savedVisualizations={visualizations}
+                    activeSavedViz={activeSavedViz}
+                    onSaved={(v) => {
+                      setVisualizations((prev) => [v, ...prev]);
+                      setActiveSavedViz(v);
+                    }}
+                    onDeleted={(id) => {
+                      setVisualizations((prev) => prev.filter((v) => v.id !== id));
+                      if (activeSavedViz?.id === id) setActiveSavedViz(null);
+                    }}
+                    onSelectSaved={openSavedVisualization}
+                  />
+                )}
+
+                {activeTab === 'notebooks' && (
+                  <Suspense
+                    fallback={
+                      <div className="flex h-full items-center justify-center font-mono text-xs text-slate-400">
+                        Loading Jupyter Notebook...
+                      </div>
+                    }
+                  >
+                    <NotebookView
+                      workspaceId={activeWorkspace.id}
+                      activeNotebook={activeNotebook}
+                      onSaved={(nb, isNew) => {
+                        setActiveNotebook(nb);
+                        if (isNew) {
+                          setNotebooks((prev) => [nb, ...prev]);
+                        } else {
+                          setNotebooks((prev) => prev.map((n) => (n.id === nb.id ? nb : n)));
+                        }
+                      }}
+                      onNew={() => setActiveNotebook(null)}
+                    />
+                  </Suspense>
+                )}
+
+                {activeTab === 'dashboard' && (
+                  <DashboardView
+                    workspace={activeWorkspace}
+                    counts={{
+                      sources: sources.length,
+                      savedQueries: savedQueries.length,
+                      visualizations: visualizations.length,
+                      notebooks: notebooks.length,
+                    }}
+                    visualizations={visualizations}
+                    onRefreshed={(updated) => setVisualizations(updated)}
+                    onOpenVisualization={openSavedVisualization}
+                  />
+                )}
+              </div>
+            </section>
+          </main>
+        </div>
+      </div>
+
+      <AddSourceModal
+        open={showAddSource}
+        onClose={() => setShowAddSource(false)}
+        onCreated={handleDatasetsLoaded}
+        s3Profiles={s3Profiles}
+        workspaceId={activeWorkspace.id}
+        demoPath={demoPath}
+      />
+
+      <S3ProfilesModal
+        open={showS3Modal}
+        onClose={() => setShowS3Modal(false)}
+        profiles={s3Profiles}
+        onCreated={(p) => setS3Profiles((prev) => [...prev, p])}
+        onDeleted={(id) => setS3Profiles((prev) => prev.filter((p) => p.id !== id))}
+      />
+
+      <UCConnectionsModal
+        open={showUCModal}
+        onClose={() => setShowUCModal(false)}
+        connections={ucConnections}
+        onCreated={(c) => {
+          setUCConnections((prev) => [...prev, c]);
+          void fetchUCTables(c);
+        }}
+        onDeleted={(id) => setUCConnections((prev) => prev.filter((c) => c.id !== id))}
+      />
+
+      <WorkspacesModal
+        open={showWorkspacesModal}
+        onClose={() => setShowWorkspacesModal(false)}
+        workspaces={workspaces}
+        activeWorkspace={activeWorkspace}
+        onSelect={switchWorkspace}
+        onCreated={(ws) => {
+          setWorkspaces((prev) => [...prev, ws]);
+          switchWorkspace(ws);
+        }}
+        onDeleted={(id) => {
+          const remaining = workspaces.filter((w) => w.id !== id);
+          setWorkspaces(remaining);
+          if (activeWorkspace.id === id && remaining[0]) {
+            switchWorkspace(remaining[0]);
+          }
+        }}
+      />
+    </>
+  );
+}

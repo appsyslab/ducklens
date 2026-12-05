@@ -1,0 +1,70 @@
+package queries
+
+import (
+	"net/http"
+	"strings"
+
+	"go.laravel.com/model"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
+
+	"app/actions"
+	"app/models"
+	"app/services"
+)
+
+type ExecuteQuery struct {
+	WorkspaceID *int64 `json:"workspace_id"`
+	QueryID     string `json:"query_id"`
+	SQL         string `json:"sql"`
+	MaxRows     int    `json:"max_rows"`
+}
+
+func (f *ExecuteQuery) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.SQL, rule.Required),
+	)
+}
+
+func Store(r *web.Request) *web.Response {
+	user := models.CurrentUser(r)
+
+	form, err := r.Validate[ExecuteQuery]()
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	sc, err := actions.LoadUserContext(r, user.ID)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	sqlText := strings.TrimSpace(form.SQL)
+	result, execErr := services.From(r).DuckDB.ExecuteSQLWithID(r, form.QueryID, sqlText, sc, form.MaxRows)
+
+	entry := models.QueryHistory{
+		UserID:      user.ID,
+		WorkspaceID: form.WorkspaceID,
+		SQL:         sqlText,
+		Status:      "ok",
+	}
+	if execErr != nil {
+		entry.Status = "error"
+		entry.ErrorMessage = execErr.Error()
+		_ = model.Create(r, &entry)
+		return web.JSON(map[string]any{
+			"error":   execErr.Error(),
+			"history": entry,
+		}).WithStatus(http.StatusUnprocessableEntity)
+	}
+
+	entry.RowCount = int64(result.RowCount)
+	entry.DurationMs = result.DurationMs
+	_ = model.Create(r, &entry)
+
+	return web.JSON(map[string]any{
+		"result":  result,
+		"history": entry,
+	})
+}

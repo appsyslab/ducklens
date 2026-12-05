@@ -1,0 +1,51 @@
+package bootstrap
+
+import (
+	laravel "go.laravel.com"
+	"go.laravel.com/auth"
+	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/db/postgres"
+	"go.laravel.com/db/sqlite"
+	"go.laravel.com/inertia"
+	"go.laravel.com/web"
+
+	"app/database/migrations"
+	"app/models"
+	"app/resources"
+	"app/routes"
+	"app/services"
+)
+
+func Options() laravel.Options {
+	return laravel.Options{
+		Routes: laravel.Routes{
+			Web:    routes.Web,
+			API:    routes.API,
+			Health: "/up",
+		},
+		Middleware: func(m *laravel.Middleware, cfg *config.Config) {
+			m.Web.Append(auth.Session[models.User]{})
+
+			m.Web.Append(inertia.Middleware{
+				Share:          share,
+				ErrorPage:      "Error",
+				EncryptHistory: true,
+			})
+		},
+		Views: resources.Views,
+
+		Drivers:    []db.Driver{sqlite.Driver, postgres.Driver},
+		Migrations: migrations.All,
+
+		Services: laravel.BuildServices(services.New),
+	}
+}
+
+func share(r *web.Request) (inertia.Props, error) {
+	return inertia.Props{
+		"name":      config.From(r).App.Name,
+		"status":    r.Session().Get("status"),
+		"auth.user": models.CurrentUser(r),
+	}, nil
+}

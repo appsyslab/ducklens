@@ -1,0 +1,49 @@
+package querysummaries
+
+import (
+	"net/http"
+
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
+
+	"app/actions"
+	"app/models"
+	"app/services"
+)
+
+type SummarizeSQLRequest struct {
+	SQL           string `json:"sql"`
+	SamplePercent int    `json:"sample_percent"`
+}
+
+func (f *SummarizeSQLRequest) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.SQL, rule.Required),
+	)
+}
+
+func Store(r *web.Request) *web.Response {
+	user := models.CurrentUser(r)
+
+	form, err := r.Validate[SummarizeSQLRequest]()
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	if form.SamplePercent <= 0 || form.SamplePercent > 100 {
+		form.SamplePercent = 100
+	}
+
+	sc, err := actions.LoadUserContext(r, user.ID)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	result, err := services.From(r).DuckDB.SummarizeSQL(r, form.SQL, sc, form.SamplePercent)
+	if err != nil {
+		return web.JSON(map[string]any{"error": err.Error()}).WithStatus(http.StatusUnprocessableEntity)
+	}
+
+	return web.JSON(result)
+}

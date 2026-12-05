@@ -1,0 +1,947 @@
+package duckengine
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/csv"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	_ "github.com/duckdb/duckdb-go/v2"
+	"go.laravel.com/tracing"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+
+	"app/telemetry"
+)
+
+var validIdentRe = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,63}$`)
+
+type Options struct {
+	QueryTimeout time.Duration
+	MemoryLimit  string
+	TempDir      string
+	Telemetry    *telemetry.Recorder
+}
+
+type Engine struct {
+	QueryTimeout time.Duration
+	MemoryLimit  string
+	TempDir      string
+	Telemetry    *telemetry.Recorder
+	mu           sync.Mutex
+	cancels      map[string]context.CancelFunc
+}
+
+func New(timeout time.Duration) *Engine {
+	return NewWithOptions(Options{QueryTimeout: timeout})
+}
+
+func NewWithOptions(opts Options) *Engine {
+	if opts.QueryTimeout <= 0 {
+		opts.QueryTimeout = 45 * time.Second
+	}
+	return &Engine{
+		QueryTimeout: opts.QueryTimeout,
+		MemoryLimit:  strings.TrimSpace(opts.MemoryLimit),
+		TempDir:      strings.TrimSpace(opts.TempDir),
+		Telemetry:    opts.Telemetry,
+		cancels:      make(map[string]context.CancelFunc),
+	}
+}
+
+func (e *Engine) CancelQuery(queryID string) bool {
+	if queryID == "" {
+		return false
+	}
+	e.mu.Lock()
+	cancel, ok := e.cancels[queryID]
+	e.mu.Unlock()
+	if ok && cancel != nil {
+		cancel()
+		return true
+	}
+	return false
+}
+
+func (e *Engine) registerCancel(queryID string, cancel context.CancelFunc) func() {
+	if queryID == "" {
+		return func() {}
+	}
+	e.mu.Lock()
+	e.cancels[queryID] = cancel
+	e.mu.Unlock()
+	return func() {
+		e.mu.Lock()
+		delete(e.cancels, queryID)
+		e.mu.Unlock()
+	}
+}
+
+type SourceOptions struct {
+	Delimiter        string `json:"delimiter,omitempty"`
+	Header           *bool  `json:"header,omitempty"`
+	IgnoreErrors     bool   `json:"ignore_errors,omitempty"`
+	HivePartitioning bool   `json:"hive_partitioning,omitempty"`
+	UnionByName      bool   `json:"union_by_name,omitempty"`
+}
+
+type SourceSpec struct {
+	Name       string
+	Path       string
+	SourceType string
+	Format     string
+	Options    SourceOptions
+}
+
+type S3SecretSpec struct {
+	Name            string
+	AuthType        string
+	Region          string
+	Endpoint        string
+	URLStyle        string
+	AWSProfile      string
+	AccessKeyID     string
+	SecretAccessKey string
+	SessionToken    string
+}
+
+type UCSpec struct {
+	Name          string
+	Endpoint      string
+	CatalogName   string
+	DefaultSchema string
+	AWSRegion     string
+	Token         string
+}
+
+type SessionContext struct {
+	Sources       []SourceSpec
+	Secrets       []S3SecretSpec
+	UCConnections []UCSpec
+}
+
+type UCTableInfo struct {
+	Schema string `json:"schema"`
+	Name   string `json:"name"`
+	Type   string `json:"type"`
+}
+
+type ColumnInfo struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+}
+
+type QueryResult struct {
+	Columns    []ColumnInfo `json:"columns"`
+	Rows       [][]any      `json:"rows"`
+	RowCount   int          `json:"row_count"`
+	Truncated  bool         `json:"truncated"`
+	DurationMs int64        `json:"duration_ms"`
+}
+
+type SummaryColumn struct {
+	ColumnName     string `json:"column_name"`
+	ColumnType     string `json:"column_type"`
+	Min            string `json:"min"`
+	Max            string `json:"max"`
+	ApproxUnique   string `json:"approx_unique"`
+	Avg            string `json:"avg"`
+	Std            string `json:"std"`
+	Q25            string `json:"q25"`
+	Q50            string `json:"q50"`
+	Q75            string `json:"q75"`
+	Count          string `json:"count"`
+	NullPercentage string `json:"null_percentage"`
+}
+
+type SummaryResult struct {
+	Columns       []SummaryColumn `json:"columns"`
+	DurationMs    int64           `json:"duration_ms"`
+	SamplePercent int             `json:"sample_percent"`
+}
+
+func IsValidIdentifier(name string) bool {
+	return validIdentRe.MatchString(name)
+}
+
+func ParseOptions(raw string) SourceOptions {
+	if strings.TrimSpace(raw) == "" {
+		return SourceOptions{}
+	}
+	var opts SourceOptions
+	_ = json.Unmarshal([]byte(raw), &opts)
+	return opts
+}
+
+func (e *Engine) SampleSource(ctx context.Context, targetName string, sc SessionContext, limit, offset int) (*QueryResult, error) {
+	if !IsValidIdentifier(targetName) {
+		return nil, fmt.Errorf("invalid source name %q", targetName)
+	}
+	if limit <= 0 || limit > 1000 {
+		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	query := fmt.Sprintf(`SELECT * FROM "%s" LIMIT %d OFFSET %d`, targetName, limit, offset)
+	return e.ExecuteSQL(ctx, query, sc, limit)
+}
+
+func (e *Engine) SummarizeSource(ctx context.Context, targetName string, sc SessionContext, samplePercent int) (*SummaryResult, error) {
+	if !IsValidIdentifier(targetName) {
+		return nil, fmt.Errorf("invalid source name %q", targetName)
+	}
+
+	base := fmt.Sprintf(`SELECT * FROM "%s"`, targetName)
+	return e.runSummarize(ctx, base, sc, samplePercent, false)
+}
+
+func (e *Engine) SummarizeSQL(ctx context.Context, rawSQL string, sc SessionContext, samplePercent int) (*SummaryResult, error) {
+	cleaned := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(rawSQL), ";"))
+	if cleaned == "" {
+		return nil, fmt.Errorf("SQL query is required")
+	}
+
+	base := fmt.Sprintf(`SELECT * FROM (%s) AS _duck_subquery`, cleaned)
+	return e.runSummarize(ctx, base, sc, samplePercent, false)
+}
+
+func (e *Engine) ListUCTables(ctx context.Context, uc UCSpec, secrets []S3SecretSpec) ([]UCTableInfo, error) {
+	ctx, cancel := context.WithTimeout(ctx, e.QueryTimeout)
+	defer cancel()
+
+	sc := SessionContext{
+		Secrets:       secrets,
+		UCConnections: []UCSpec{uc},
+	}
+
+	conn, closeFn, err := e.openSession(ctx, sc, true)
+	if err != nil {
+		return nil, err
+	}
+	defer closeFn()
+
+	query := fmt.Sprintf(
+		`SELECT table_schema, table_name, table_type FROM information_schema.tables WHERE table_catalog = %s ORDER BY table_schema, table_name`,
+		quoteLiteral(uc.Name),
+	)
+	rows, err := conn.QueryContext(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("listing Unity Catalog tables: %w", err)
+	}
+	defer rows.Close()
+
+	tables := make([]UCTableInfo, 0)
+	for rows.Next() {
+		var t UCTableInfo
+		if err := rows.Scan(&t.Schema, &t.Name, &t.Type); err != nil {
+			return nil, fmt.Errorf("scanning UC table row: %w", err)
+		}
+		tables = append(tables, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating UC tables: %w", err)
+	}
+
+	return tables, nil
+}
+
+func (e *Engine) SampleUCTable(ctx context.Context, uc UCSpec, schemaName, tableName string, secrets []S3SecretSpec, limit, offset int) (*QueryResult, error) {
+	if strings.TrimSpace(schemaName) == "" || strings.TrimSpace(tableName) == "" {
+		return nil, fmt.Errorf("schema and table names are required")
+	}
+	if limit <= 0 || limit > 1000 {
+		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	sc := SessionContext{
+		Secrets:       secrets,
+		UCConnections: []UCSpec{uc},
+	}
+
+	query := fmt.Sprintf(
+		`SELECT * FROM %s.%s.%s LIMIT %d OFFSET %d`,
+		quoteIdent(uc.Name),
+		quoteIdent(schemaName),
+		quoteIdent(tableName),
+		limit,
+		offset,
+	)
+	return e.executeSQLInternal(ctx, "", query, sc, limit, true)
+}
+
+func (e *Engine) SummarizeUCTable(ctx context.Context, uc UCSpec, schemaName, tableName string, secrets []S3SecretSpec, samplePercent int) (*SummaryResult, error) {
+	if strings.TrimSpace(schemaName) == "" || strings.TrimSpace(tableName) == "" {
+		return nil, fmt.Errorf("schema and table names are required")
+	}
+
+	sc := SessionContext{
+		Secrets:       secrets,
+		UCConnections: []UCSpec{uc},
+	}
+
+	base := fmt.Sprintf(
+		`SELECT * FROM %s.%s.%s`,
+		quoteIdent(uc.Name),
+		quoteIdent(schemaName),
+		quoteIdent(tableName),
+	)
+	return e.runSummarize(ctx, base, sc, samplePercent, true)
+}
+
+func (e *Engine) ExecuteSQL(ctx context.Context, rawSQL string, sc SessionContext, maxRows int) (*QueryResult, error) {
+	return e.executeSQLInternal(ctx, "", rawSQL, sc, maxRows, false)
+}
+
+func (e *Engine) ExecuteSQLWithID(ctx context.Context, queryID, rawSQL string, sc SessionContext, maxRows int) (*QueryResult, error) {
+	return e.executeSQLInternal(ctx, queryID, rawSQL, sc, maxRows, false)
+}
+
+func (e *Engine) executeSQLInternal(ctx context.Context, queryID, rawSQL string, sc SessionContext, maxRows int, strictUC bool) (*QueryResult, error) {
+	cleaned := strings.TrimSpace(rawSQL)
+	if cleaned == "" {
+		return nil, fmt.Errorf("SQL query is required")
+	}
+	if maxRows <= 0 || maxRows > 5000 {
+		maxRows = 1000
+	}
+
+	ctx, span := tracing.Start(ctx, "duckdb.query",
+		"db.system", "duckdb",
+		"duckdb.max_rows", maxRows,
+		"duckdb.sources_count", len(sc.Sources),
+	)
+	defer span.End()
+
+	ctx, cancel := context.WithTimeout(ctx, e.QueryTimeout)
+	defer cancel()
+	unregister := e.registerCancel(queryID, cancel)
+	defer unregister()
+
+	conn, closeFn, err := e.openSession(ctx, sc, strictUC)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return nil, err
+	}
+	defer closeFn()
+
+	start := time.Now()
+	rows, err := conn.QueryContext(ctx, cleaned)
+	if err != nil {
+		dur := time.Since(start).Milliseconds()
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		e.Telemetry.RecordQuery(ctx, "query", cleaned, dur, 0, err)
+		return nil, fmt.Errorf("duckdb query error: %w", err)
+	}
+	defer rows.Close()
+
+	colTypes, err := rows.ColumnTypes()
+	if err != nil {
+		return nil, fmt.Errorf("reading column types: %w", err)
+	}
+
+	cols := make([]ColumnInfo, len(colTypes))
+	for i, ct := range colTypes {
+		cols[i] = ColumnInfo{
+			Name: ct.Name(),
+			Type: ct.DatabaseTypeName(),
+		}
+	}
+
+	resultRows := make([][]any, 0, min(maxRows, 100))
+	truncated := false
+
+	scanDest := make([]any, len(cols))
+	scanPtrs := make([]any, len(cols))
+	for i := range scanDest {
+		scanPtrs[i] = &scanDest[i]
+	}
+
+	for rows.Next() {
+		if len(resultRows) >= maxRows {
+			truncated = true
+			break
+		}
+		if err := rows.Scan(scanPtrs...); err != nil {
+			return nil, fmt.Errorf("scanning row: %w", err)
+		}
+		row := make([]any, len(cols))
+		for i, v := range scanDest {
+			row[i] = normalizeValue(v)
+		}
+		resultRows = append(resultRows, row)
+	}
+
+	if err := rows.Err(); err != nil {
+		dur := time.Since(start).Milliseconds()
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		e.Telemetry.RecordQuery(ctx, "query", cleaned, dur, len(resultRows), err)
+		return nil, fmt.Errorf("iterating rows: %w", err)
+	}
+
+	dur := time.Since(start).Milliseconds()
+	span.SetAttributes(
+		attribute.Int("duckdb.row_count", len(resultRows)),
+		attribute.Bool("duckdb.truncated", truncated),
+		attribute.Int64("duckdb.duration_ms", dur),
+		attribute.Bool("duckdb.slow", dur >= e.Telemetry.SlowQueryThresholdMs()),
+	)
+	e.Telemetry.RecordQuery(ctx, "query", cleaned, dur, len(resultRows), nil)
+
+	return &QueryResult{
+		Columns:    cols,
+		Rows:       resultRows,
+		RowCount:   len(resultRows),
+		Truncated:  truncated,
+		DurationMs: dur,
+	}, nil
+}
+
+func (e *Engine) ExportCSV(ctx context.Context, rawSQL string, sc SessionContext) ([]byte, error) {
+	res, err := e.ExecuteSQL(ctx, rawSQL, sc, 5000)
+	if err != nil {
+		return nil, err
+	}
+
+	var buf bytes.Buffer
+	w := csv.NewWriter(&buf)
+
+	headers := make([]string, len(res.Columns))
+	for i, col := range res.Columns {
+		headers[i] = col.Name
+	}
+	if err := w.Write(headers); err != nil {
+		return nil, err
+	}
+
+	for _, row := range res.Rows {
+		record := make([]string, len(row))
+		for i, val := range row {
+			record[i] = formatCellString(val)
+		}
+		if err := w.Write(record); err != nil {
+			return nil, err
+		}
+	}
+	w.Flush()
+
+	if err := w.Error(); err != nil {
+		return nil, err
+	}
+
+	return buf.Bytes(), nil
+}
+
+func (e *Engine) ExportJSON(ctx context.Context, rawSQL string, sc SessionContext) ([]byte, error) {
+	res, err := e.ExecuteSQL(ctx, rawSQL, sc, 5000)
+	if err != nil {
+		return nil, err
+	}
+
+	records := make([]map[string]any, 0, len(res.Rows))
+	for _, row := range res.Rows {
+		item := make(map[string]any, len(res.Columns))
+		for i, col := range res.Columns {
+			item[col.Name] = row[i]
+		}
+		records = append(records, item)
+	}
+
+	return json.MarshalIndent(records, "", "  ")
+}
+
+func (e *Engine) ExportParquet(ctx context.Context, rawSQL string, sc SessionContext) ([]byte, error) {
+	cleaned := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(rawSQL), ";"))
+	if cleaned == "" {
+		return nil, fmt.Errorf("SQL query is required")
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, e.QueryTimeout)
+	defer cancel()
+
+	conn, closeFn, err := e.openSession(ctx, sc, false)
+	if err != nil {
+		return nil, err
+	}
+	defer closeFn()
+
+	tmpDir, err := os.MkdirTemp("", "duckdb-parquet-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	outPath := filepath.Join(tmpDir, "export.parquet")
+	stmt := fmt.Sprintf(`COPY (%s) TO %s (FORMAT PARQUET)`, cleaned, quoteLiteral(outPath))
+	if _, err := conn.ExecContext(ctx, stmt); err != nil {
+		return nil, fmt.Errorf("exporting parquet: %w", err)
+	}
+
+	return os.ReadFile(outPath)
+}
+
+func (e *Engine) BrowseS3(ctx context.Context, prefix string, sc SessionContext) ([]string, error) {
+	pattern := strings.TrimSpace(prefix)
+	if pattern == "" {
+		return nil, fmt.Errorf("S3 prefix is required (e.g. s3://bucket/path/*)")
+	}
+	if !strings.Contains(pattern, "*") {
+		if strings.HasSuffix(pattern, "/") {
+			pattern += "*"
+		} else {
+			pattern += "/*"
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, e.QueryTimeout)
+	defer cancel()
+
+	// Ensure httpfs is loaded even if user hasn't saved an S3 secret yet
+	sc.Sources = append(sc.Sources, SourceSpec{Name: "_s3_probe", Path: pattern, SourceType: "s3", Format: "parquet"})
+	conn, closeFn, err := e.openSession(ctx, sc, false)
+	if err != nil {
+		return nil, err
+	}
+	defer closeFn()
+
+	rows, err := conn.QueryContext(ctx, fmt.Sprintf(`SELECT file FROM glob(%s) ORDER BY file LIMIT 200`, quoteLiteral(pattern)))
+	if err != nil {
+		return nil, fmt.Errorf("browsing S3 prefix: %w", err)
+	}
+	defer rows.Close()
+
+	files := make([]string, 0)
+	for rows.Next() {
+		var f string
+		if err := rows.Scan(&f); err != nil {
+			return nil, err
+		}
+		files = append(files, f)
+	}
+	return files, rows.Err()
+}
+
+func (e *Engine) DescribeSources(ctx context.Context, sc SessionContext) (map[string][]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	conn, closeFn, err := e.openSession(ctx, sc, false)
+	if err != nil {
+		return nil, err
+	}
+	defer closeFn()
+
+	schemaMap := make(map[string][]string, len(sc.Sources))
+	for _, src := range sc.Sources {
+		if !IsValidIdentifier(src.Name) {
+			continue
+		}
+		rows, err := conn.QueryContext(ctx, fmt.Sprintf(`DESCRIBE SELECT * FROM "%s" LIMIT 0`, src.Name))
+		if err != nil {
+			schemaMap[src.Name] = []string{}
+			continue
+		}
+		cols := make([]string, 0)
+		colTypes, _ := rows.Columns()
+		dest := make([]any, len(colTypes))
+		ptrs := make([]any, len(colTypes))
+		for i := range dest {
+			ptrs[i] = &dest[i]
+		}
+		for rows.Next() {
+			if err := rows.Scan(ptrs...); err == nil && len(dest) > 0 {
+				cols = append(cols, formatCellString(normalizeValue(dest[0])))
+			}
+		}
+		_ = rows.Close()
+		schemaMap[src.Name] = cols
+	}
+	return schemaMap, nil
+}
+
+func (e *Engine) runSummarize(ctx context.Context, baseSelect string, sc SessionContext, samplePercent int, strictUC bool) (*SummaryResult, error) {
+	if samplePercent <= 0 || samplePercent > 100 {
+		samplePercent = 100
+	}
+
+	ctx, span := tracing.Start(ctx, "duckdb.summarize",
+		"db.system", "duckdb",
+		"duckdb.sample_percent", samplePercent,
+	)
+	defer span.End()
+
+	ctx, cancel := context.WithTimeout(ctx, e.QueryTimeout)
+	defer cancel()
+
+	conn, closeFn, err := e.openSession(ctx, sc, strictUC)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return nil, err
+	}
+	defer closeFn()
+
+	var stmt string
+	if samplePercent < 100 {
+		stmt = fmt.Sprintf(`SUMMARIZE %s USING SAMPLE %d PERCENT`, baseSelect, samplePercent)
+	} else {
+		stmt = fmt.Sprintf(`SUMMARIZE %s`, baseSelect)
+	}
+
+	start := time.Now()
+	rows, err := conn.QueryContext(ctx, stmt)
+	if err != nil {
+		dur := time.Since(start).Milliseconds()
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		e.Telemetry.RecordQuery(ctx, "summarize", stmt, dur, 0, err)
+		return nil, fmt.Errorf("duckdb summarize error: %w", err)
+	}
+	defer rows.Close()
+
+	colNames, err := rows.Columns()
+	if err != nil {
+		return nil, fmt.Errorf("reading summarize columns: %w", err)
+	}
+
+	scanDest := make([]any, len(colNames))
+	scanPtrs := make([]any, len(colNames))
+	for i := range scanDest {
+		scanPtrs[i] = &scanDest[i]
+	}
+
+	summaryCols := make([]SummaryColumn, 0)
+	for rows.Next() {
+		if err := rows.Scan(scanPtrs...); err != nil {
+			return nil, fmt.Errorf("scanning summarize row: %w", err)
+		}
+
+		rowMap := make(map[string]string, len(colNames))
+		for i, name := range colNames {
+			rowMap[name] = formatCellString(normalizeValue(scanDest[i]))
+		}
+
+		summaryCols = append(summaryCols, SummaryColumn{
+			ColumnName:     rowMap["column_name"],
+			ColumnType:     rowMap["column_type"],
+			Min:            rowMap["min"],
+			Max:            rowMap["max"],
+			ApproxUnique:   rowMap["approx_unique"],
+			Avg:            rowMap["avg"],
+			Std:            rowMap["std"],
+			Q25:            rowMap["q25"],
+			Q50:            rowMap["q50"],
+			Q75:            rowMap["q75"],
+			Count:          rowMap["count"],
+			NullPercentage: rowMap["null_percentage"],
+		})
+	}
+
+	if err := rows.Err(); err != nil {
+		dur := time.Since(start).Milliseconds()
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		e.Telemetry.RecordQuery(ctx, "summarize", stmt, dur, len(summaryCols), err)
+		return nil, fmt.Errorf("iterating summarize rows: %w", err)
+	}
+
+	dur := time.Since(start).Milliseconds()
+	span.SetAttributes(
+		attribute.Int("duckdb.columns_profiled", len(summaryCols)),
+		attribute.Int64("duckdb.duration_ms", dur),
+	)
+	e.Telemetry.RecordQuery(ctx, "summarize", stmt, dur, len(summaryCols), nil)
+
+	return &SummaryResult{
+		Columns:       summaryCols,
+		DurationMs:    dur,
+		SamplePercent: samplePercent,
+	}, nil
+}
+
+func (e *Engine) openSession(ctx context.Context, sc SessionContext, strictUC bool) (*sql.Conn, func(), error) {
+	db, err := sql.Open("duckdb", "")
+	if err != nil {
+		return nil, nil, fmt.Errorf("opening duckdb: %w", err)
+	}
+
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		_ = db.Close()
+		return nil, nil, fmt.Errorf("acquiring duckdb connection: %w", err)
+	}
+
+	cleanup := func() {
+		_ = conn.Close()
+		_ = db.Close()
+	}
+
+	if e.MemoryLimit != "" {
+		_, _ = conn.ExecContext(ctx, fmt.Sprintf("SET memory_limit = %s", quoteLiteral(e.MemoryLimit)))
+	}
+	if e.TempDir != "" {
+		_, _ = conn.ExecContext(ctx, fmt.Sprintf("SET temp_directory = %s", quoteLiteral(e.TempDir)))
+	}
+
+	if needsHTTPFS(sc.Sources, sc.Secrets) {
+		if err := e.ensureExtension(ctx, conn, "httpfs"); err != nil {
+			cleanup()
+			return nil, nil, fmt.Errorf("loading DuckDB httpfs extension for S3: %w", err)
+		}
+	}
+
+	for _, sec := range sc.Secrets {
+		if err := applyS3Secret(ctx, conn, sec); err != nil {
+			cleanup()
+			return nil, nil, fmt.Errorf("applying S3 profile %q: %w", sec.Name, err)
+		}
+	}
+
+	if len(sc.UCConnections) > 0 {
+		if err := e.attachUCConnections(ctx, conn, sc.UCConnections, strictUC); err != nil {
+			cleanup()
+			return nil, nil, err
+		}
+	}
+
+	for _, src := range sc.Sources {
+		if !IsValidIdentifier(src.Name) {
+			continue
+		}
+		stmt := buildCreateViewSQL(src)
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
+			continue
+		}
+	}
+
+	return conn, cleanup, nil
+}
+
+func (e *Engine) ensureExtension(ctx context.Context, conn *sql.Conn, ext string) error {
+	ctx, span := tracing.Start(ctx, "duckdb.extension.load", "duckdb.extension", ext)
+	defer span.End()
+
+	if _, err := conn.ExecContext(ctx, "LOAD "+ext); err == nil {
+		return nil
+	}
+	if _, err := conn.ExecContext(ctx, "INSTALL "+ext+"; LOAD "+ext); err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		e.Telemetry.RecordExtensionError(ctx, ext, err)
+		return err
+	}
+	return nil
+}
+
+func (e *Engine) attachUCConnections(ctx context.Context, conn *sql.Conn, conns []UCSpec, strict bool) error {
+	if err := e.ensureExtension(ctx, conn, "delta"); err != nil {
+		if strict {
+			return fmt.Errorf("loading DuckDB delta extension: %w", err)
+		}
+		return nil
+	}
+
+	ucExtType := "unity_catalog"
+	if err := e.ensureExtension(ctx, conn, "unity_catalog"); err != nil {
+		// Fall back to uc_catalog on DuckDB builds that use the older extension name...
+		if err2 := e.ensureExtension(ctx, conn, "uc_catalog"); err2 != nil {
+			if strict {
+				return fmt.Errorf("loading DuckDB unity_catalog extension: %w", err)
+			}
+			return nil
+		}
+		ucExtType = "uc_catalog"
+	}
+
+	for _, uc := range conns {
+		if !IsValidIdentifier(uc.Name) {
+			continue
+		}
+
+		secretParts := []string{
+			"TYPE " + ucExtType,
+			fmt.Sprintf("TOKEN %s", quoteLiteral(uc.Token)),
+			fmt.Sprintf("ENDPOINT %s", quoteLiteral(strings.TrimRight(strings.TrimSpace(uc.Endpoint), "/"))),
+		}
+		if strings.TrimSpace(uc.AWSRegion) != "" {
+			secretParts = append(secretParts, fmt.Sprintf("AWS_REGION %s", quoteLiteral(strings.TrimSpace(uc.AWSRegion))))
+		}
+
+		secretStmt := fmt.Sprintf("CREATE OR REPLACE SECRET (%s)", strings.Join(secretParts, ", "))
+		if _, err := conn.ExecContext(ctx, secretStmt); err != nil {
+			if strict {
+				return fmt.Errorf("configuring Unity Catalog secret for %q: %w", uc.Name, err)
+			}
+			continue
+		}
+
+		attachOpts := []string{"TYPE " + ucExtType}
+		if strings.TrimSpace(uc.DefaultSchema) != "" {
+			attachOpts = append(attachOpts, fmt.Sprintf("DEFAULT_SCHEMA %s", quoteLiteral(strings.TrimSpace(uc.DefaultSchema))))
+		}
+		attachStmt := fmt.Sprintf(
+			"ATTACH %s AS %s (%s)",
+			quoteLiteral(strings.TrimSpace(uc.CatalogName)),
+			quoteIdent(uc.Name),
+			strings.Join(attachOpts, ", "),
+		)
+		if _, err := conn.ExecContext(ctx, attachStmt); err != nil {
+			if strict {
+				return fmt.Errorf("attaching Unity Catalog %q (%s): %w", uc.Name, uc.CatalogName, err)
+			}
+			continue
+		}
+	}
+
+	return nil
+}
+
+func needsHTTPFS(sources []SourceSpec, secrets []S3SecretSpec) bool {
+	if len(secrets) > 0 {
+		return true
+	}
+	for _, s := range sources {
+		if s.SourceType == "s3" || strings.HasPrefix(strings.ToLower(strings.TrimSpace(s.Path)), "s3://") {
+			return true
+		}
+	}
+	return false
+}
+
+func applyS3Secret(ctx context.Context, conn *sql.Conn, sec S3SecretSpec) error {
+	secretName := sanitizeSecretName(sec.Name)
+	parts := []string{"TYPE s3"}
+
+	switch sec.AuthType {
+	case "keys":
+		parts = append(parts, fmt.Sprintf("KEY_ID %s", quoteLiteral(sec.AccessKeyID)))
+		parts = append(parts, fmt.Sprintf("SECRET %s", quoteLiteral(sec.SecretAccessKey)))
+		if sec.SessionToken != "" {
+			parts = append(parts, fmt.Sprintf("SESSION_TOKEN %s", quoteLiteral(sec.SessionToken)))
+		}
+	case "credential_chain":
+		parts = append(parts, "PROVIDER credential_chain")
+		if sec.AWSProfile != "" {
+			parts = append(parts, fmt.Sprintf("PROFILE %s", quoteLiteral(sec.AWSProfile)))
+		}
+	case "anonymous":
+	}
+
+	if sec.Region != "" {
+		parts = append(parts, fmt.Sprintf("REGION %s", quoteLiteral(sec.Region)))
+	}
+	if sec.Endpoint != "" {
+		parts = append(parts, fmt.Sprintf("ENDPOINT %s", quoteLiteral(sec.Endpoint)))
+	}
+	if sec.URLStyle == "path" || sec.URLStyle == "vhost" {
+		parts = append(parts, fmt.Sprintf("URL_STYLE %s", quoteLiteral(sec.URLStyle)))
+	}
+
+	stmt := fmt.Sprintf("CREATE OR REPLACE SECRET %s (%s)", secretName, strings.Join(parts, ", "))
+	_, err := conn.ExecContext(ctx, stmt)
+	return err
+}
+
+func buildCreateViewSQL(src SourceSpec) string {
+	pathLit := quoteLiteral(strings.TrimSpace(src.Path))
+	var fn string
+
+	if strings.ToLower(src.Format) == "csv" {
+		args := []string{pathLit, "auto_detect=true"}
+		if src.Options.Delimiter != "" {
+			args = append(args, fmt.Sprintf("delim=%s", quoteLiteral(src.Options.Delimiter)))
+		}
+		if src.Options.Header != nil {
+			args = append(args, fmt.Sprintf("header=%t", *src.Options.Header))
+		}
+		if src.Options.IgnoreErrors {
+			args = append(args, "ignore_errors=true")
+		}
+		if src.Options.HivePartitioning {
+			args = append(args, "hive_partitioning=true")
+		}
+		if src.Options.UnionByName {
+			args = append(args, "union_by_name=true")
+		}
+		fn = fmt.Sprintf("read_csv(%s)", strings.Join(args, ", "))
+	} else {
+		args := []string{pathLit}
+		if src.Options.HivePartitioning {
+			args = append(args, "hive_partitioning=true")
+		}
+		if src.Options.UnionByName {
+			args = append(args, "union_by_name=true")
+		}
+		fn = fmt.Sprintf("read_parquet(%s)", strings.Join(args, ", "))
+	}
+
+	return fmt.Sprintf(`CREATE OR REPLACE VIEW "%s" AS SELECT * FROM %s`, src.Name, fn)
+}
+
+func quoteIdent(s string) string {
+	return `"` + strings.ReplaceAll(strings.TrimSpace(s), `"`, `""`) + `"`
+}
+
+func quoteLiteral(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+func sanitizeSecretName(name string) string {
+	var b strings.Builder
+	b.WriteString("s3_")
+	for _, r := range strings.ToLower(name) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteRune('_')
+		}
+	}
+	return b.String()
+}
+
+func normalizeValue(v any) any {
+	if v == nil {
+		return nil
+	}
+	switch val := v.(type) {
+	case []byte:
+		return string(val)
+	case time.Time:
+		return val.Format(time.RFC3339)
+	default:
+		return val
+	}
+}
+
+func formatCellString(v any) string {
+	if v == nil {
+		return ""
+	}
+	switch val := v.(type) {
+	case string:
+		return val
+	case fmt.Stringer:
+		return val.String()
+	default:
+		b, err := json.Marshal(val)
+		if err != nil {
+			return fmt.Sprintf("%v", val)
+		}
+		return string(b)
+	}
+}

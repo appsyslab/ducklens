@@ -1,0 +1,14 @@
+/app
+/node_modules
+/public/build
+/bootstrap/ssr
+/storage/*.sqlite
+/storage/*.sqlite-*
+/storage/logs/*
+/storage/framework/*
+/storage/app/private/uploads/*
+/tests/feature/storage/
+.venv/
+venv/
+.env
+.DS_Store

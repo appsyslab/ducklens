@@ -1,0 +1,136 @@
+package datasources
+
+import (
+	"encoding/json"
+	"strings"
+
+	"go.laravel.com/auth"
+	"go.laravel.com/model"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
+	"go.laravel.com/web"
+
+	"app/duckengine"
+	"app/models"
+	"app/policies"
+	"app/services"
+)
+
+type CreateSource struct {
+	WorkspaceID      *int64 `json:"workspace_id"`
+	Name             string `json:"name"`
+	Path             string `json:"path"`
+	SourceType       string `json:"source_type"`
+	Format           string `json:"format"`
+	S3ProfileID      *int64 `json:"s3_profile_id"`
+	Delimiter        string `json:"delimiter"`
+	Header           *bool  `json:"header"`
+	IgnoreErrors     bool   `json:"ignore_errors"`
+	HivePartitioning bool   `json:"hive_partitioning"`
+	UnionByName      bool   `json:"union_by_name"`
+}
+
+func (f *CreateSource) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Name, rule.Required, rule.Max(64)),
+		rule.Field(&f.Path, rule.Required, rule.Max(2048)),
+		rule.Field(&f.SourceType, rule.Required, rule.In("local", "s3")),
+		rule.Field(&f.Format, rule.Required, rule.In("parquet", "csv")),
+	)
+}
+
+func Store(r *web.Request) *web.Response {
+	user := models.CurrentUser(r)
+
+	form, err := r.Validate[CreateSource]()
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	name := strings.TrimSpace(form.Name)
+	if !duckengine.IsValidIdentifier(name) {
+		return web.Invalid("name", "Name must start with a letter or underscore and contain only letters, numbers, and underscores.")
+	}
+
+	if form.SourceType == "local" && !services.From(r).Security.IsLocalPathAllowed(form.Path) {
+		return web.Invalid("path", "This local path is outside the allowed directories configured in DUCKLENS_ALLOWED_DIRS.")
+	}
+
+	exists, err := model.Query[models.DataSource]().
+		Where("user_id", "=", user.ID).
+		Where("name", "=", name).
+		Exists(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+	if exists {
+		return web.Invalid("name", "A data source with this name already exists.")
+	}
+
+	if form.S3ProfileID != nil {
+		owned, err := model.Query[models.S3Profile]().
+			Where("id", "=", *form.S3ProfileID).
+			Where("user_id", "=", user.ID).
+			Exists(r)
+		if err != nil {
+			return web.Fail(err)
+		}
+		if !owned {
+			return web.Invalid("s3_profile_id", "Selected S3 profile was not found.")
+		}
+	}
+
+	if form.WorkspaceID != nil {
+		owned, err := model.Query[models.Workspace]().
+			Where("id", "=", *form.WorkspaceID).
+			Where("user_id", "=", user.ID).
+			Exists(r)
+		if err != nil {
+			return web.Fail(err)
+		}
+		if !owned {
+			return web.Invalid("workspace_id", "Selected workspace was not found.")
+		}
+	}
+
+	opts := duckengine.SourceOptions{
+		Delimiter:        form.Delimiter,
+		Header:           form.Header,
+		IgnoreErrors:     form.IgnoreErrors,
+		HivePartitioning: form.HivePartitioning,
+		UnionByName:      form.UnionByName,
+	}
+	optsBytes, _ := json.Marshal(opts)
+
+	src := models.DataSource{
+		UserID:      user.ID,
+		WorkspaceID: form.WorkspaceID,
+		Name:        name,
+		Path:        strings.TrimSpace(form.Path),
+		SourceType:  form.SourceType,
+		Format:      form.Format,
+		S3ProfileID: form.S3ProfileID,
+		OptionsJSON: string(optsBytes),
+	}
+	if err := model.Create(r, &src); err != nil {
+		return web.Fail(err)
+	}
+
+	return web.Created(src)
+}
+
+func Destroy(r *web.Request) *web.Response {
+	src, err := model.FromRoute[models.DataSource](r, "source")
+	if err != nil {
+		return web.Fail(err)
+	}
+	if err := auth.Authorize(r, policies.DeleteDataSource(&src)); err != nil {
+		return web.Fail(err)
+	}
+
+	if err := model.Delete(r, &src); err != nil {
+		return web.Fail(err)
+	}
+
+	return web.JSON(map[string]any{"deleted": true})
+}

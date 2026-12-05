@@ -1,0 +1,15 @@
+.git
+.env
+.venv
+venv
+node_modules
+public/build
+app
+storage/database.sqlite
+storage/database.sqlite-*
+storage/app/private/uploads
+storage/framework
+storage/logs
+tests/feature/storage
+*.log
+.DS_Store

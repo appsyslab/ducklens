@@ -1,0 +1,150 @@
+# DuckLens
+
+**A simpler workspace for queries and notebooks across Databricks, Amazon S3, and local files.**
+
+DuckLens is an open-source visual workbench powered by the native **DuckDB** engine and built with **Laravel for Go (`go.laravel.com`)**, **Inertia.js**, **React**, **TypeScript**, and **Tailwind CSS v4**.
+
+## Key Features
+
+- **Local, ZIP & S3 Data Sources:** Mount local Parquet/CSV files via native Finder picker, drag-and-drop `.zip` archives with auto-extraction, or browse and query `s3://` buckets (AWS, Cloudflare R2, MinIO) with AES-256 encrypted secrets.
+- **Databricks Unity Catalog:** Attach remote Unity Catalog Delta tables using DuckDB's `unity_catalog` and `delta` extensions, browse schemas/tables, and join them with local or S3 datasets.
+- **SQL Workbench:** CodeMirror 6 editor with syntax highlighting, schema-aware column autocomplete, SQL formatting, Run Selection, instant query cancellation, and **CSV / JSON / Parquet** exports.
+- **Visual `SUMMARIZE` Profiling:** One-click column statistics, null-% bars, numeric quartile distribution spark-bars, and configurable scan sampling (`100%`, `25%`, `10%`, `1%`).
+- **Stateful Jupyter Notebooks (`.ipynb`):** Mix Markdown, DuckDB SQL, and persistent Python 3 cells (with `last_sql_rows` and `sources` bridged automatically), plus full `.ipynb` v4.5 import & export.
+- **Workspaces & Live Dashboards:** Organize datasets, saved queries + result snapshots, visualizations, and notebooks per workspace, and refresh all dashboard charts live in one click.
+- **Observability & Governance:** Built-in OpenTelemetry tracing, structured `slog` logging, reusable `auth.Ability` policies, and an `/admin/observability` page for slow DuckDB queries, extension failures, Python kernel restarts, and venv package management.
+
+---
+
+## Local Install & Run
+
+### Prerequisites
+
+- **Go 1.27+** (with CGO enabled for native DuckDB)
+- **Node.js 22+** and `npm`
+- **Python 3** (optional, for Python notebook cells)
+
+### 1. Configure `.env`
+
+```bash
+cp .env.example .env
+```
+
+Generate an application encryption key if `APP_KEY` is blank:
+
+```bash
+go build -o app .
+./app key:generate
+```
+
+### 2. Build & Start
+
+```bash
+# Install frontend dependencies & build assets
+npm install
+npm run types:check && npm run build
+
+# Run database migrations & start the server (default http://localhost:8002)
+go build -o app .
+./app migrate --force
+./app serve
+```
+
+### 3. Optional: Local Python Virtual Environment (for Notebook Imports)
+
+DuckLens automatically detects a project-local `.venv/bin/python3` (or `DUCKLENS_PYTHON_BIN` / `$VIRTUAL_ENV`):
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install requests duckdb pandas pyarrow
+```
+
+---
+
+## Run with Docker
+
+### Standard Build & Run
+
+```bash
+docker build -t ducklens .
+docker run -p 8002:8002 -v ducklens_storage:/app/storage ducklens
+```
+
+The container automatically generates and persists an `APP_KEY` in `/app/storage/.app_key` (for production, pass `-e APP_KEY=...` explicitly), runs migrations, exposes `/up` for health checks, and serves on port `8002`.
+
+### Docker Build with Custom Python Packages & Nexus / Private PyPI
+
+Bake approved packages from an internal Sonatype Nexus or JFrog Artifactory PyPI repository at image build time:
+
+```bash
+docker build \
+  --build-arg DUCKLENS_PYTHON_PACKAGES="requests,duckdb,pandas,pyarrow" \
+  --build-arg DUCKLENS_PIP_INDEX_URL="https://nexus.company.com/repository/pypi-group/simple" \
+  --build-arg DUCKLENS_PIP_TRUSTED_HOST="nexus.company.com" \
+  -t ducklens .
+```
+
+Pass runtime governance, admin, and OpenTelemetry variables when starting the container:
+
+```bash
+docker run -p 8002:8002 \
+  -v ducklens_storage:/app/storage \
+  -e APP_KEY="base64:YOUR_32_BYTE_KEY" \
+  -e DUCKLENS_ADMIN_EMAILS="admin@company.com" \
+  -e DUCKLENS_PYTHON_ALLOWED_PACKAGES="requests,duckdb,pandas,pyarrow,numpy" \
+  -e DUCKLENS_PIP_INDEX_URL="https://nexus.company.com/repository/pypi-group/simple" \
+  -e DUCKLENS_PIP_TRUSTED_HOST="nexus.company.com" \
+  -e OTEL_SDK_DISABLED=false \
+  -e OTEL_EXPORTER_OTLP_ENDPOINT="http://host.docker.internal:4318" \
+  ducklens
+```
+
+---
+
+## Configuration Reference
+
+### Python Venv, Package Allowlist & Nexus / PyPI
+
+Configure in `.env` or container environment variables. Admins can also inspect installed packages and install allowed packages directly from `/admin/observability`.
+
+| Variable | Description | Default |
+| --- | --- | --- |
+| `DUCKLENS_ENABLE_PYTHON` | Enable or disable Python notebook cells | `true` |
+| `DUCKLENS_PYTHON_BIN` | Explicit path to a Python 3 binary (auto-detects `.venv/bin/python3` if blank) | _(auto)_ |
+| `DUCKLENS_PYTHON_PACKAGES` | Comma- or space-separated default package set | `requests,duckdb,pandas,pyarrow` |
+| `DUCKLENS_PYTHON_ALLOWED_PACKAGES` | Optional allowlist restricting which packages `pip` may install (blank = unrestricted) | _(blank)_ |
+| `DUCKLENS_PIP_INDEX_URL` | Custom PyPI / Nexus / Artifactory simple index URL (`--index-url`) | _(PyPI)_ |
+| `DUCKLENS_PIP_EXTRA_INDEX_URL` | Optional additional index URL (`--extra-index-url`) | _(blank)_ |
+| `DUCKLENS_PIP_TRUSTED_HOST` | Comma-separated trusted hosts for internal repos (`--trusted-host`) | _(blank)_ |
+| `DUCKLENS_PIP_CERT` | Path to a corporate CA bundle PEM file (`--cert`) | _(system CA)_ |
+
+### OpenTelemetry, Structured Logging & Admin Access
+
+| Variable | Description | Default |
+| --- | --- | --- |
+| `DUCKLENS_ADMIN_EMAILS` | Comma-separated admin emails allowed to access `/admin/observability` (blank = any signed-in user) | _(blank)_ |
+| `DUCKLENS_SLOW_QUERY_MS` | Threshold in milliseconds to flag and log slow DuckDB queries | `250` |
+| `OTEL_SDK_DISABLED` | Set to `false` with an OTLP endpoint to export traces | `true` |
+| `OTEL_SERVICE_NAME` | OpenTelemetry service name | `DuckLens` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Base OTLP HTTP endpoint (e.g. `http://localhost:4318` for Jaeger/Grafana) | _(blank)_ |
+| `LOG_FORMAT` | Structured `slog` output format (`text` or `json` with `trace_id`/`span_id`) | `text` |
+| `LOG_LEVEL` | Log level (`debug`, `info`, `warning`, `error`) | `info` |
+
+---
+
+## Development & Verification
+
+```bash
+# Regenerate TypeScript interfaces from Go models & inertia.Page structs
+npm run types:gen   # or: go generate .
+
+# Typecheck & build frontend
+npm run types:check && npm run build
+
+# Vet, run race-checked unit & feature tests, and build binary
+go vet ./... && go test -race -v ./... && go build -o app .
+```
+
+## License
+
+MIT License — see [LICENSE](LICENSE).

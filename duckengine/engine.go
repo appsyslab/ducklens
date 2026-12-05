@@ -779,6 +779,20 @@ func (e *Engine) openSession(ctx context.Context, sc SessionContext, strictUC bo
 		}
 	}
 
+	if needsDelta(sc.Sources) {
+		if err := e.ensureExtension(ctx, conn, "delta"); err != nil {
+			cleanup()
+			return nil, nil, fmt.Errorf("loading DuckDB delta extension: %w", err)
+		}
+	}
+
+	if needsIceberg(sc.Sources) {
+		if err := e.ensureExtension(ctx, conn, "iceberg"); err != nil {
+			cleanup()
+			return nil, nil, fmt.Errorf("loading DuckDB iceberg extension: %w", err)
+		}
+	}
+
 	for _, sec := range sc.Secrets {
 		if err := applyS3Secret(ctx, conn, sec); err != nil {
 			cleanup()
@@ -902,6 +916,24 @@ func needsHTTPFS(sources []SourceSpec, secrets []S3SecretSpec) bool {
 	return false
 }
 
+func needsDelta(sources []SourceSpec) bool {
+	for _, s := range sources {
+		if strings.EqualFold(strings.TrimSpace(s.Format), "delta") {
+			return true
+		}
+	}
+	return false
+}
+
+func needsIceberg(sources []SourceSpec) bool {
+	for _, s := range sources {
+		if strings.EqualFold(strings.TrimSpace(s.Format), "iceberg") {
+			return true
+		}
+	}
+	return false
+}
+
 func applyS3Secret(ctx context.Context, conn *sql.Conn, sec S3SecretSpec) error {
 	secretName := sanitizeSecretName(sec.Name)
 	parts := []string{"TYPE s3"}
@@ -940,7 +972,8 @@ func buildCreateViewSQL(src SourceSpec) string {
 	pathLit := quoteLiteral(strings.TrimSpace(src.Path))
 	var fn string
 
-	if strings.ToLower(src.Format) == "csv" {
+	switch strings.ToLower(strings.TrimSpace(src.Format)) {
+	case "csv":
 		args := []string{pathLit, "auto_detect=true"}
 		if src.Options.Delimiter != "" {
 			args = append(args, fmt.Sprintf("delim=%s", quoteLiteral(src.Options.Delimiter)))
@@ -958,7 +991,11 @@ func buildCreateViewSQL(src SourceSpec) string {
 			args = append(args, "union_by_name=true")
 		}
 		fn = fmt.Sprintf("read_csv(%s)", strings.Join(args, ", "))
-	} else {
+	case "delta":
+		fn = fmt.Sprintf("delta_scan(%s)", pathLit)
+	case "iceberg":
+		fn = fmt.Sprintf("iceberg_scan(%s, allow_moved_paths = true)", pathLit)
+	default:
 		args := []string{pathLit}
 		if src.Options.HivePartitioning {
 			args = append(args, "hive_partitioning=true")

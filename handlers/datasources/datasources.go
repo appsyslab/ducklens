@@ -2,6 +2,7 @@ package datasources
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 
 	"go.laravel.com/auth"
@@ -35,7 +36,7 @@ func (f *CreateSource) Rules() validation.Rules {
 		rule.Field(&f.Name, rule.Required, rule.Max(64)),
 		rule.Field(&f.Path, rule.Required, rule.Max(2048)),
 		rule.Field(&f.SourceType, rule.Required, rule.In("local", "s3")),
-		rule.Field(&f.Format, rule.Required, rule.In("parquet", "csv")),
+		rule.Field(&f.Format, rule.In("", "auto", "parquet", "csv", "delta", "iceberg")),
 	)
 }
 
@@ -52,8 +53,48 @@ func Store(r *web.Request) *web.Response {
 		return web.Invalid("name", "Name must start with a letter or underscore and contain only letters, numbers, and underscores.")
 	}
 
-	if form.SourceType == "local" && !services.From(r).Security.IsLocalPathAllowed(form.Path) {
+	resolvedPath := strings.TrimSpace(form.Path)
+	resolvedFormat := strings.ToLower(strings.TrimSpace(form.Format))
+	if resolvedFormat == "" {
+		resolvedFormat = "auto"
+	}
+
+	if form.SourceType == "local" && !services.From(r).Security.IsLocalPathAllowed(resolvedPath) {
 		return web.Invalid("path", "This local path is outside the allowed directories configured in DUCKLENS_ALLOWED_DIRS.")
+	}
+
+	if form.SourceType == "local" {
+		isDirectory := false
+		if info, statErr := os.Stat(resolvedPath); statErr == nil && info.IsDir() {
+			isDirectory = true
+		}
+
+		if resolvedFormat == "auto" || isDirectory {
+			detectedFormat, normalizedPath, detectErr := duckengine.DetectLocalFormat(resolvedPath)
+			if resolvedFormat == "auto" {
+				if detectErr != nil {
+					return web.Invalid("path", detectErr.Error())
+				}
+				resolvedFormat = detectedFormat
+				resolvedPath = normalizedPath
+			} else if detectErr == nil && detectedFormat == resolvedFormat {
+				resolvedPath = normalizedPath
+			}
+		}
+
+		if !services.From(r).Security.IsLocalPathAllowed(resolvedPath) {
+			return web.Invalid("path", "This local path is outside the allowed directories configured in DUCKLENS_ALLOWED_DIRS.")
+		}
+	} else if resolvedFormat == "auto" {
+		lower := strings.ToLower(resolvedPath)
+		switch {
+		case strings.HasSuffix(lower, ".csv"), strings.HasSuffix(lower, ".tsv"), strings.HasSuffix(lower, ".csv.gz"):
+			resolvedFormat = "csv"
+		case strings.HasSuffix(lower, ".metadata.json"):
+			resolvedFormat = "iceberg"
+		default:
+			resolvedFormat = "parquet"
+		}
 	}
 
 	exists, err := model.Query[models.DataSource]().
@@ -106,9 +147,9 @@ func Store(r *web.Request) *web.Response {
 		UserID:      user.ID,
 		WorkspaceID: form.WorkspaceID,
 		Name:        name,
-		Path:        strings.TrimSpace(form.Path),
+		Path:        resolvedPath,
 		SourceType:  form.SourceType,
-		Format:      form.Format,
+		Format:      resolvedFormat,
 		S3ProfileID: form.S3ProfileID,
 		OptionsJSON: string(optsBytes),
 	}

@@ -52,7 +52,7 @@ var registry = []namedType{
 var unionOverrides = map[string]string{
 	"Visualization.chart_type": "'bar' | 'line' | 'area'",
 	"DataSource.source_type":   "'local' | 's3'",
-	"DataSource.format":        "'parquet' | 'csv'",
+	"DataSource.format":        "'parquet' | 'csv' | 'delta' | 'iceberg'",
 	"S3Profile.auth_type":      "'credential_chain' | 'keys' | 'anonymous'",
 	"S3Profile.url_style":      "'vhost' | 'path'",
 	"QueryHistoryItem.status":  "'ok' | 'error'",

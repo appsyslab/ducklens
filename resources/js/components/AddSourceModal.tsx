@@ -1,5 +1,5 @@
 import { useState, type DragEvent, type FormEvent } from 'react';
-import { Cloud, FileArchive, FolderOpen, Sparkles, Upload, X } from 'lucide-react';
+import { Cloud, FileArchive, Folder, FolderOpen, Sparkles, Upload, X } from 'lucide-react';
 import { apiFetch, getXsrfToken } from '../lib/csrf';
 import type { DataSource, S3Profile } from '../types';
 
@@ -22,7 +22,7 @@ export default function AddSourceModal({
 }: AddSourceModalProps) {
   const [mode, setMode] = useState<'local' | 's3' | 'zip'>('local');
   const [name, setName] = useState('');
-  const [format, setFormat] = useState<'parquet' | 'csv'>('parquet');
+  const [format, setFormat] = useState<'auto' | 'parquet' | 'csv' | 'delta' | 'iceberg'>('auto');
   const [path, setPath] = useState('');
   const [s3ProfileId, setS3ProfileId] = useState<string>('');
   const [delimiter, setDelimiter] = useState('');
@@ -32,7 +32,7 @@ export default function AddSourceModal({
   const [zipFile, setZipFile] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [browsing, setBrowsing] = useState(false);
+  const [browsing, setBrowsing] = useState<'file' | 'folder' | null>(null);
   const [s3Files, setS3Files] = useState<string[]>([]);
   const [browsingS3, setBrowsingS3] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -60,22 +60,26 @@ export default function AddSourceModal({
   }
 
   function deriveAliasFromPath(filePath: string): string {
-    const base = filePath.split(/[\\/]/).pop() ?? '';
-    const stem = base.replace(/\.(parquet|csv\.gz|csv|tsv)$/i, '');
+    const trimmed = filePath.trim().replace(/[\\/]+$/, '');
+    const base = trimmed.split(/[\\/]/).pop() ?? '';
+    const stem = base.replace(/\.(metadata\.json|parquet|csv\.gz|csv|tsv)$/i, '');
     let cleaned = stem.replace(/[^a-zA-Z0-9_]+/g, '_').replace(/^_+|_+$/g, '').toLowerCase();
     if (!cleaned) return '';
     if (/^[0-9]/.test(cleaned)) cleaned = `t_${cleaned}`;
     return cleaned.slice(0, 64);
   }
 
-  async function openFinder() {
-    setBrowsing(true);
+  async function openFinder(pickMode: 'file' | 'folder' = 'file') {
+    setBrowsing(pickMode);
     setError(null);
     const res = await apiFetch<{ path?: string; cancelled?: boolean; error?: string }>(
       '/local-files/pick',
-      { method: 'POST' },
+      {
+        method: 'POST',
+        body: JSON.stringify({ mode: pickMode }),
+      },
     );
-    setBrowsing(false);
+    setBrowsing(null);
 
     if (!res.ok) {
       setError(res.data.error ?? 'Could not open Finder.');
@@ -86,6 +90,9 @@ export default function AddSourceModal({
       return;
     }
 
+    if (pickMode === 'folder') {
+      setFormat('auto');
+    }
     handlePathChange(res.data.path);
     if (!name.trim()) {
       const derived = deriveAliasFromPath(res.data.path);
@@ -111,6 +118,8 @@ export default function AddSourceModal({
       setFormat('csv');
     } else if (lower.endsWith('.parquet')) {
       setFormat('parquet');
+    } else if (lower.endsWith('.metadata.json')) {
+      setFormat('iceberg');
     }
   }
 
@@ -308,7 +317,8 @@ export default function AddSourceModal({
                   {zipFile ? zipFile.name : 'Drop a .zip archive here or click to choose'}
                 </p>
                 <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                  Automatically extracts all <code className="text-cyan-400">.csv</code>,{' '}
+                  Automatically extracts Delta Lake &amp; Apache Iceberg tables as well as{' '}
+                  <code className="text-cyan-400">.csv</code>,{' '}
                   <code className="text-cyan-400">.tsv</code>, and{' '}
                   <code className="text-cyan-400">.parquet</code> files into this workspace (max 128 MB).
                 </p>
@@ -373,18 +383,23 @@ export default function AddSourceModal({
                   </label>
                   <select
                     value={format}
-                    onChange={(e) => setFormat(e.target.value as 'parquet' | 'csv')}
+                    onChange={(e) =>
+                      setFormat(e.target.value as 'auto' | 'parquet' | 'csv' | 'delta' | 'iceberg')
+                    }
                     className="w-full rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-3 py-2 text-xs text-slate-900 dark:text-white"
                   >
+                    <option value="auto">Auto-detect</option>
                     <option value="parquet">Parquet</option>
                     <option value="csv">CSV / TSV</option>
+                    <option value="delta">Delta Lake</option>
+                    <option value="iceberg">Apache Iceberg</option>
                   </select>
                 </div>
               </div>
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  {mode === 's3' ? 'S3 URI (supports globs)' : 'Local File or Glob Path'}
+                  {mode === 's3' ? 'S3 URI (supports globs)' : 'Local File, Folder, or Glob Path'}
                 </label>
                 <div className="flex gap-2">
                   <input
@@ -395,20 +410,32 @@ export default function AddSourceModal({
                     placeholder={
                       mode === 's3'
                         ? 's3://my-bucket/events/2026/*.parquet'
-                        : '/Users/you/data/sales.parquet'
+                        : '/Users/you/data/sales.parquet or /Users/you/tables/orders_delta'
                     }
                     className="flex-1 rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-3 py-2 font-mono text-xs text-slate-900 dark:text-white focus:outline-none focus:border-cyan-400"
                   />
                   {mode === 'local' && (
-                    <button
-                      type="button"
-                      onClick={() => void openFinder()}
-                      disabled={browsing}
-                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 hover:bg-cyan-500/20 disabled:opacity-50 px-3 py-2 text-xs font-medium text-cyan-700 dark:text-cyan-300 transition cursor-pointer"
-                    >
-                      <FolderOpen className="h-3.5 w-3.5" />
-                      {browsing ? 'Opening...' : 'Browse Finder'}
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void openFinder('file')}
+                        disabled={browsing !== null}
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 hover:bg-cyan-500/20 disabled:opacity-50 px-2.5 py-2 text-xs font-medium text-cyan-700 dark:text-cyan-300 transition cursor-pointer"
+                      >
+                        <FolderOpen className="h-3.5 w-3.5" />
+                        {browsing === 'file' ? 'Opening...' : 'Browse Finder'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void openFinder('folder')}
+                        disabled={browsing !== null}
+                        title="Pick a local Delta Lake, Apache Iceberg, or data directory"
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 disabled:opacity-50 px-2.5 py-2 text-xs font-medium text-amber-700 dark:text-amber-300 transition cursor-pointer"
+                      >
+                        <Folder className="h-3.5 w-3.5" />
+                        {browsing === 'folder' ? 'Opening...' : 'Pick Folder'}
+                      </button>
+                    </>
                   )}
                   {mode === 's3' && (
                     <button
@@ -464,54 +491,56 @@ export default function AddSourceModal({
                 </div>
               )}
 
-              <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/50 dark:bg-black/25 p-3 space-y-2.5">
-                <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                  Reader Options
-                </p>
-                <div className="flex flex-wrap gap-4 text-xs text-slate-700 dark:text-slate-300">
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={hivePartitioning}
-                      onChange={(e) => setHivePartitioning(e.target.checked)}
-                    />
-                    Hive partitioning
-                  </label>
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={unionByName}
-                      onChange={(e) => setUnionByName(e.target.checked)}
-                    />
-                    Union by name
-                  </label>
-                  {format === 'csv' && (
+              {format !== 'delta' && format !== 'iceberg' && (
+                <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/50 dark:bg-black/25 p-3 space-y-2.5">
+                  <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                    Reader Options
+                  </p>
+                  <div className="flex flex-wrap gap-4 text-xs text-slate-700 dark:text-slate-300">
                     <label className="flex items-center gap-1.5 cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={ignoreErrors}
-                        onChange={(e) => setIgnoreErrors(e.target.checked)}
+                        checked={hivePartitioning}
+                        onChange={(e) => setHivePartitioning(e.target.checked)}
                       />
-                      Ignore CSV errors
+                      Hive partitioning
                     </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={unionByName}
+                        onChange={(e) => setUnionByName(e.target.checked)}
+                      />
+                      Union by name
+                    </label>
+                    {format === 'csv' && (
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={ignoreErrors}
+                          onChange={(e) => setIgnoreErrors(e.target.checked)}
+                        />
+                        Ignore CSV errors
+                      </label>
+                    )}
+                  </div>
+                  {format === 'csv' && (
+                    <div className="flex items-center gap-2 pt-1">
+                      <label className="text-xs text-slate-600 dark:text-slate-400">
+                        Delimiter (auto if blank):
+                      </label>
+                      <input
+                        type="text"
+                        value={delimiter}
+                        onChange={(e) => setDelimiter(e.target.value)}
+                        maxLength={2}
+                        placeholder=","
+                        className="w-16 rounded border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-2 py-1 font-mono text-xs"
+                      />
+                    </div>
                   )}
                 </div>
-                {format === 'csv' && (
-                  <div className="flex items-center gap-2 pt-1">
-                    <label className="text-xs text-slate-600 dark:text-slate-400">
-                      Delimiter (auto if blank):
-                    </label>
-                    <input
-                      type="text"
-                      value={delimiter}
-                      onChange={(e) => setDelimiter(e.target.value)}
-                      maxLength={2}
-                      placeholder=","
-                      className="w-16 rounded border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-2 py-1 font-mono text-xs"
-                    />
-                  </div>
-                )}
-              </div>
+              )}
 
               {error && (
                 <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-500 dark:text-rose-300">

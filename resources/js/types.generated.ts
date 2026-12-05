@@ -61,7 +61,7 @@ export interface DataSource {
   name: string;
   path: string;
   source_type: 'local' | 's3';
-  format: 'parquet' | 'csv';
+  format: 'parquet' | 'csv' | 'delta' | 'iceberg';
   s3_profile_id: number | null;
   options_json: string;
   created_at: string;

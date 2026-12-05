@@ -836,7 +836,15 @@ export default function Workbench({
                                 {src.name}
                               </span>
                             </button>
-                            <span className="rounded bg-slate-200/80 dark:bg-white/10 px-1.5 py-0.5 font-mono text-[9px] uppercase text-slate-600 dark:text-slate-300">
+                            <span
+                              className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase ${
+                                src.format === 'delta'
+                                  ? 'border border-amber-500/35 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                  : src.format === 'iceberg'
+                                    ? 'border border-sky-500/35 bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                                    : 'bg-slate-200/80 dark:bg-white/10 text-slate-600 dark:text-slate-300'
+                              }`}
+                            >
                               {src.format}
                             </span>
                           </div>

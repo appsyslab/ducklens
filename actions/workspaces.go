@@ -6,7 +6,7 @@ import (
 
 	"go.laravel.com/model"
 
-	"app/models"
+	"github.com/appsyslab/ducklens/models"
 )
 
 func EnsureWorkspaces(ctx context.Context, userID int64) ([]models.Workspace, error) {

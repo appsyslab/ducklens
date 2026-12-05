@@ -5,8 +5,8 @@ import (
 
 	"go.laravel.com/web"
 
-	"app/models"
-	"app/services"
+	"github.com/appsyslab/ducklens/models"
+	"github.com/appsyslab/ducklens/services"
 )
 
 type RestartRequest struct {

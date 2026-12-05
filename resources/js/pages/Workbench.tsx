@@ -49,6 +49,7 @@ import { formatDuckSQL } from '../lib/formatSql';
 const SqlEditor = lazy(() => import('../components/SqlEditor'));
 const NotebookView = lazy(() => import('../components/NotebookView'));
 import type {
+  CloudContext,
   DataSource,
   Notebook,
   QueryHistoryItem,
@@ -85,8 +86,9 @@ export default function Workbench({
   demoPath,
   storageStats: initialStorageStats,
 }: WorkbenchPageProps) {
-  const { props } = usePage<{ auth?: { user?: User } }>();
+  const { props } = usePage<{ auth?: { user?: User }; cloud?: CloudContext }>();
   const user = props.auth?.user;
+  const cloud = props.cloud;
 
   const [dark, setDark] = useState(true);
   const [workspaces, setWorkspaces] = useState<Workspace[]>(initialWorkspaces ?? []);
@@ -725,6 +727,37 @@ export default function Workbench({
 
             <div className="h-4 w-px bg-slate-300 dark:bg-white/10 mx-1" />
 
+            {cloud && (
+              <div className="hidden lg:flex items-center gap-1.5 mr-1">
+                {cloud.org_name && (
+                  <span className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-indigo-700 dark:text-indigo-300">
+                    {cloud.org_name}
+                    {cloud.plan && (
+                      <span className="rounded bg-indigo-500/20 px-1 text-[9px] uppercase">
+                        {cloud.plan}
+                      </span>
+                    )}
+                  </span>
+                )}
+                {cloud.team_url && (
+                  <a
+                    href={cloud.team_url}
+                    className="rounded-lg px-2 py-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-white/10 transition"
+                  >
+                    Team
+                  </a>
+                )}
+                {cloud.billing_url && (
+                  <a
+                    href={cloud.billing_url}
+                    className="rounded-lg px-2 py-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-white/10 transition"
+                  >
+                    Billing
+                  </a>
+                )}
+              </div>
+            )}
+
             <span className="text-xs font-medium text-slate-600 dark:text-slate-300 hidden md:inline">
               {user?.name ?? user?.email}
             </span>
@@ -1220,6 +1253,11 @@ export default function Workbench({
                 {storageNotice && (
                   <p className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
                     {storageNotice}
+                  </p>
+                )}
+                {cloud?.storage_banner && (
+                  <p className="rounded-lg border border-indigo-500/20 bg-indigo-500/5 px-2 py-1 font-mono text-[10px] text-indigo-700 dark:text-indigo-300">
+                    {cloud.storage_banner}
                   </p>
                 )}
               </div>

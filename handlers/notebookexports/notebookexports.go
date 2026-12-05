@@ -11,8 +11,8 @@ import (
 	"go.laravel.com/model"
 	"go.laravel.com/web"
 
-	"app/models"
-	"app/policies"
+	"github.com/appsyslab/ducklens/models"
+	"github.com/appsyslab/ducklens/policies"
 )
 
 type storedCell struct {

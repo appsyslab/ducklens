@@ -10,8 +10,8 @@ import (
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
-	"app/models"
-	"app/policies"
+	"github.com/appsyslab/ducklens/models"
+	"github.com/appsyslab/ducklens/policies"
 )
 
 type CreateProfile struct {

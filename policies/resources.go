@@ -5,7 +5,7 @@ import (
 
 	"go.laravel.com/auth"
 
-	"app/models"
+	"github.com/appsyslab/ducklens/models"
 )
 
 // owns hides private records from unauthorized users with a 404 Not Found response.

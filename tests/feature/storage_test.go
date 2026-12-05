@@ -11,11 +11,11 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/laraveltest"
 
-	"app/bootstrap"
-	"app/database/factories"
-	"app/duckengine"
-	"app/models"
-	"app/tests"
+	"github.com/appsyslab/ducklens/bootstrap"
+	"github.com/appsyslab/ducklens/database/factories"
+	"github.com/appsyslab/ducklens/duckengine"
+	"github.com/appsyslab/ducklens/models"
+	"github.com/appsyslab/ducklens/tests"
 )
 
 func TestWorkspaceStorageEndpointsInLocalMode(t *testing.T) {
@@ -94,12 +94,12 @@ func TestWorkspaceStorageEndpointsInLocalMode(t *testing.T) {
 	otherAuthed.PostJSON(fmt.Sprintf("/workspaces/%d/storage/reset", ws.ID), map[string]any{}).AssertStatus(http.StatusNotFound)
 }
 
-func TestDuckLakeStartupValidationFailsFast(t *testing.T) {
+func TestInvalidStorageModeFailsFast(t *testing.T) {
 	opts := bootstrap.Options()
 	opts.Env = config.NewEnv(map[string]string{
 		"APP_ENV":               "testing",
 		"DATABASE_URL":          "sqlite::memory:",
-		"DUCKLENS_STORAGE_MODE": "ducklake",
+		"DUCKLENS_STORAGE_MODE": "nonexistent_mode",
 		"OTEL_SDK_DISABLED":     "true",
 	})
 
@@ -108,9 +108,9 @@ func TestDuckLakeStartupValidationFailsFast(t *testing.T) {
 		_ = app.Close()
 	}
 	if err == nil {
-		t.Fatal("expected laravel.New to fail fast when DUCKLAKE_DATA_PATH is missing")
+		t.Fatal("expected laravel.New to fail fast on invalid DUCKLENS_STORAGE_MODE")
 	}
-	if !strings.Contains(err.Error(), "DUCKLAKE_DATA_PATH") {
-		t.Fatalf("expected error to mention DUCKLAKE_DATA_PATH, got: %v", err)
+	if !strings.Contains(err.Error(), "DUCKLENS_STORAGE_MODE") {
+		t.Fatalf("expected error to mention DUCKLENS_STORAGE_MODE, got: %v", err)
 	}
 }

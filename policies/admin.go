@@ -5,8 +5,8 @@ import (
 
 	"go.laravel.com/auth"
 
-	"app/models"
-	"app/services"
+	"github.com/appsyslab/ducklens/models"
+	"github.com/appsyslab/ducklens/services"
 )
 
 // ViewObservability authorizes access to the OpenTelemetry & structured observability admin view.

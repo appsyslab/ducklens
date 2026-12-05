@@ -9,7 +9,7 @@ import (
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
-	"app/models"
+	"github.com/appsyslab/ducklens/models"
 )
 
 type SignUp struct {

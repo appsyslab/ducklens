@@ -3,7 +3,7 @@ package querycancels
 import (
 	"go.laravel.com/web"
 
-	"app/services"
+	"github.com/appsyslab/ducklens/services"
 )
 
 type CancelRequest struct {

@@ -1,4 +1,4 @@
-module app
+module github.com/appsyslab/ducklens
 
 go 1.27
 

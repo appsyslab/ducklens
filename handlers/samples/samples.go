@@ -7,10 +7,10 @@ import (
 	"go.laravel.com/model"
 	"go.laravel.com/web"
 
-	"app/actions"
-	"app/models"
-	"app/policies"
-	"app/services"
+	"github.com/appsyslab/ducklens/actions"
+	"github.com/appsyslab/ducklens/models"
+	"github.com/appsyslab/ducklens/policies"
+	"github.com/appsyslab/ducklens/services"
 )
 
 type SampleParams struct {

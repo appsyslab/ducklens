@@ -13,9 +13,9 @@ import (
 
 	"go.laravel.com/laraveltest"
 
-	"app/database/factories"
-	"app/models"
-	"app/tests"
+	"github.com/appsyslab/ducklens/database/factories"
+	"github.com/appsyslab/ducklens/models"
+	"github.com/appsyslab/ducklens/tests"
 )
 
 func TestGuestsAreRedirectedToLogin(t *testing.T) {

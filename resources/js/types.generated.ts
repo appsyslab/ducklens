@@ -148,7 +148,7 @@ export interface SummaryResult {
 }
 
 export interface StorageStats {
-  mode: 'local' | 'ducklake' | 'memory';
+  mode: 'local' | 'memory' | (string & {});
   workspace_id: number;
   used_bytes: number;
   quota_bytes: number;

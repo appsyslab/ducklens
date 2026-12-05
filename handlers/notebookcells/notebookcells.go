@@ -8,9 +8,9 @@ import (
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
-	"app/actions"
-	"app/models"
-	"app/services"
+	"github.com/appsyslab/ducklens/actions"
+	"github.com/appsyslab/ducklens/models"
+	"github.com/appsyslab/ducklens/services"
 )
 
 type RunCellRequest struct {

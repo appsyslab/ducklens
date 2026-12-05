@@ -5,17 +5,16 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 )
 
 const (
-	StorageModeLocal    = "local"
-	StorageModeDuckLake = "ducklake"
-	StorageModeMemory   = "memory"
+	StorageModeLocal  = "local"
+	StorageModeMemory = "memory"
 )
 
 const (
@@ -25,20 +24,14 @@ const (
 )
 
 // StorageConfig configures the pluggable DuckDB storage backend.
+// External packages (such as ducklens-cloud) can pass backend-specific settings via Extra.
 type StorageConfig struct {
-	Mode               string
-	DataDir            string
-	MaxTempDirSize     string
-	MaxWorkspaceMB     int64
-	MinFreeDiskMB      int64
-	DuckLakeCatalogURL string
-	DuckLakeDataPath   string
-	DuckLakeS3Region   string
-	DuckLakeS3Endpoint string
-	DuckLakeS3URLStyle string
-	DuckLakeS3KeyID    string
-	DuckLakeS3Secret   string
-	DuckLakeS3UseSSL   *bool
+	Mode           string
+	DataDir        string
+	MaxTempDirSize string
+	MaxWorkspaceMB int64
+	MinFreeDiskMB  int64
+	Extra          map[string]any
 }
 
 // StorageStats reports workspace storage usage, limits, and available maintenance actions.
@@ -76,18 +69,59 @@ type StorageBackend interface {
 	DeleteWorkspace(workspaceID int64) error
 }
 
-// NormalizeStorageMode normalizes and validates a storage mode string.
+// StorageBackendFactory constructs a StorageBackend for a registered mode.
+type StorageBackendFactory func(cfg StorageConfig) (StorageBackend, error)
+
+var (
+	registryMu       sync.RWMutex
+	storageFactories = map[string]StorageBackendFactory{
+		StorageModeLocal: func(cfg StorageConfig) (StorageBackend, error) {
+			return newLocalStorageBackend(cfg), nil
+		},
+		StorageModeMemory: func(_ StorageConfig) (StorageBackend, error) {
+			return &MemoryStorageBackend{}, nil
+		},
+	}
+)
+
+// RegisterStorageBackend registers a custom storage backend mode (for example,
+// "ducklake" in ducklens-cloud). Safe to call during startup/init.
+func RegisterStorageBackend(mode string, factory StorageBackendFactory) {
+	key := strings.ToLower(strings.TrimSpace(mode))
+	if key == "" || factory == nil {
+		return
+	}
+	registryMu.Lock()
+	defer registryMu.Unlock()
+	storageFactories[key] = factory
+}
+
+// RegisteredStorageModes returns the sorted list of available storage modes.
+func RegisteredStorageModes() []string {
+	registryMu.RLock()
+	defer registryMu.RUnlock()
+	modes := make([]string, 0, len(storageFactories))
+	for k := range storageFactories {
+		modes = append(modes, k)
+	}
+	sort.Strings(modes)
+	return modes
+}
+
+// NormalizeStorageMode normalizes and validates a storage mode string against
+// all built-in and registered backends.
 func NormalizeStorageMode(raw string) (string, error) {
 	mode := strings.ToLower(strings.TrimSpace(raw))
 	if mode == "" {
 		return StorageModeLocal, nil
 	}
-	switch mode {
-	case StorageModeLocal, StorageModeDuckLake, StorageModeMemory:
-		return mode, nil
-	default:
-		return "", fmt.Errorf("invalid DUCKLENS_STORAGE_MODE %q (expected one of: local, ducklake, memory)", raw)
+	registryMu.RLock()
+	_, ok := storageFactories[mode]
+	registryMu.RUnlock()
+	if !ok {
+		return "", fmt.Errorf("invalid DUCKLENS_STORAGE_MODE %q (expected one of: %s)", raw, strings.Join(RegisteredStorageModes(), ", "))
 	}
+	return mode, nil
 }
 
 // NewStorageBackend builds and validates the configured StorageBackend.
@@ -98,18 +132,14 @@ func NewStorageBackend(cfg StorageConfig) (StorageBackend, error) {
 	}
 	cfg.Mode = mode
 
-	var backend StorageBackend
-	switch mode {
-	case StorageModeLocal:
-		backend = newLocalStorageBackend(cfg)
-	case StorageModeDuckLake:
-		backend = newDuckLakeStorageBackend(cfg)
-	case StorageModeMemory:
-		backend = &MemoryStorageBackend{}
-	default:
-		return nil, fmt.Errorf("unsupported storage mode %q", mode)
-	}
+	registryMu.RLock()
+	factory := storageFactories[mode]
+	registryMu.RUnlock()
 
+	backend, err := factory(cfg)
+	if err != nil {
+		return nil, err
+	}
 	if err := backend.Validate(); err != nil {
 		return nil, err
 	}
@@ -345,196 +375,6 @@ func (b *LocalStorageBackend) removeWorkspaceFilesLocked(workspaceID int64) erro
 		}
 	}
 	return nil
-}
-
-// ---------------------------------------------------------------------------
-// DuckLake Storage Backend (Metadata in Postgres/SQLite + Parquet in s3://)
-// ---------------------------------------------------------------------------
-
-type DuckLakeStorageBackend struct {
-	catalogURL string
-	dataPath   string
-	s3Region   string
-	s3Endpoint string
-	s3URLStyle string
-	s3KeyID    string
-	s3Secret   string
-	s3UseSSL   *bool
-}
-
-func newDuckLakeStorageBackend(cfg StorageConfig) *DuckLakeStorageBackend {
-	return &DuckLakeStorageBackend{
-		catalogURL: strings.TrimSpace(cfg.DuckLakeCatalogURL),
-		dataPath:   strings.TrimRight(strings.TrimSpace(cfg.DuckLakeDataPath), "/"),
-		s3Region:   strings.TrimSpace(cfg.DuckLakeS3Region),
-		s3Endpoint: strings.TrimSpace(cfg.DuckLakeS3Endpoint),
-		s3URLStyle: strings.TrimSpace(cfg.DuckLakeS3URLStyle),
-		s3KeyID:    strings.TrimSpace(cfg.DuckLakeS3KeyID),
-		s3Secret:   strings.TrimSpace(cfg.DuckLakeS3Secret),
-		s3UseSSL:   cfg.DuckLakeS3UseSSL,
-	}
-}
-
-func (b *DuckLakeStorageBackend) Mode() string { return StorageModeDuckLake }
-
-func (b *DuckLakeStorageBackend) Validate() error {
-	var problems []string
-
-	if b.dataPath == "" {
-		problems = append(problems, "DUCKLAKE_DATA_PATH is required when DUCKLENS_STORAGE_MODE=ducklake (e.g. s3://my-bucket/ducklens)")
-	} else {
-		lower := strings.ToLower(b.dataPath)
-		if !strings.HasPrefix(lower, "s3://") && !strings.HasPrefix(lower, "gs://") && !strings.HasPrefix(lower, "az://") && !strings.HasPrefix(lower, "r2://") {
-			problems = append(problems, fmt.Sprintf("DUCKLAKE_DATA_PATH must be an object-store URI such as s3://bucket/prefix (got %q)", b.dataPath))
-		}
-	}
-
-	if b.catalogURL == "" {
-		problems = append(problems, "DUCKLAKE_CATALOG_URL (or a Postgres/SQLite DATABASE_URL) is required when DUCKLENS_STORAGE_MODE=ducklake")
-	} else if _, err := duckLakeCatalogDSN(b.catalogURL); err != nil {
-		problems = append(problems, err.Error())
-	}
-
-	if len(problems) > 0 {
-		return errors.New(strings.Join(problems, "; "))
-	}
-	return nil
-}
-
-func (b *DuckLakeStorageBackend) PrepareSession(_ int64) (func(), error) {
-	return func() {}, nil
-}
-
-func (b *DuckLakeStorageBackend) Attach(ctx context.Context, conn *sql.Conn, e *Engine, workspaceID int64) error {
-	if workspaceID <= 0 {
-		return nil
-	}
-
-	if err := e.ensureExtension(ctx, conn, "httpfs"); err != nil {
-		return fmt.Errorf("loading DuckDB httpfs extension for DuckLake: %w", err)
-	}
-	if err := e.ensureExtension(ctx, conn, "ducklake"); err != nil {
-		return fmt.Errorf("loading DuckDB ducklake extension: %w", err)
-	}
-
-	catalogDSN, err := duckLakeCatalogDSN(b.catalogURL)
-	if err != nil {
-		return err
-	}
-	if strings.HasPrefix(catalogDSN, "postgres:") {
-		if err := e.ensureExtension(ctx, conn, "postgres"); err != nil {
-			return fmt.Errorf("loading DuckDB postgres extension for DuckLake catalog: %w", err)
-		}
-	} else if strings.HasPrefix(catalogDSN, "sqlite:") {
-		if err := e.ensureExtension(ctx, conn, "sqlite"); err != nil {
-			return fmt.Errorf("loading DuckDB sqlite extension for DuckLake catalog: %w", err)
-		}
-	}
-
-	if err := b.applyDuckLakeS3Secret(ctx, conn); err != nil {
-		return fmt.Errorf("configuring DuckLake S3 credentials: %w", err)
-	}
-
-	wsDataPath := fmt.Sprintf("%s/ws_%d", b.dataPath, workspaceID)
-	wsSchema := fmt.Sprintf("ducklens_ws_%d", workspaceID)
-	attachStmt := fmt.Sprintf(
-		"ATTACH %s AS ws (DATA_PATH %s, METADATA_SCHEMA %s)",
-		quoteLiteral("ducklake:"+catalogDSN),
-		quoteLiteral(wsDataPath),
-		quoteLiteral(wsSchema),
-	)
-	if _, err := conn.ExecContext(ctx, attachStmt); err != nil {
-		return fmt.Errorf("attaching DuckLake workspace catalog: %w", err)
-	}
-	if _, err := conn.ExecContext(ctx, "USE ws"); err != nil {
-		return fmt.Errorf("selecting DuckLake workspace catalog: %w", err)
-	}
-	return nil
-}
-
-func (b *DuckLakeStorageBackend) applyDuckLakeS3Secret(ctx context.Context, conn *sql.Conn) error {
-	if b.s3KeyID == "" && b.s3Endpoint == "" && b.s3Region == "" {
-		return nil
-	}
-	parts := []string{"TYPE s3"}
-	if b.s3KeyID != "" {
-		parts = append(parts, fmt.Sprintf("KEY_ID %s", quoteLiteral(b.s3KeyID)))
-		parts = append(parts, fmt.Sprintf("SECRET %s", quoteLiteral(b.s3Secret)))
-	} else {
-		parts = append(parts, "PROVIDER credential_chain")
-	}
-	if b.s3Region != "" {
-		parts = append(parts, fmt.Sprintf("REGION %s", quoteLiteral(b.s3Region)))
-	}
-	if b.s3Endpoint != "" {
-		parts = append(parts, fmt.Sprintf("ENDPOINT %s", quoteLiteral(b.s3Endpoint)))
-	}
-	if b.s3URLStyle == "path" || b.s3URLStyle == "vhost" {
-		parts = append(parts, fmt.Sprintf("URL_STYLE %s", quoteLiteral(b.s3URLStyle)))
-	}
-	if b.s3UseSSL != nil {
-		parts = append(parts, fmt.Sprintf("USE_SSL %t", *b.s3UseSSL))
-	}
-	stmt := fmt.Sprintf("CREATE OR REPLACE SECRET _ducklens_ducklake_s3 (%s)", strings.Join(parts, ", "))
-	_, err := conn.ExecContext(ctx, stmt)
-	return err
-}
-
-func (b *DuckLakeStorageBackend) Stats(workspaceID int64) (StorageStats, error) {
-	loc := b.dataPath
-	if workspaceID > 0 {
-		loc = fmt.Sprintf("%s/ws_%d", b.dataPath, workspaceID)
-	}
-	return StorageStats{
-		Mode:        StorageModeDuckLake,
-		WorkspaceID: workspaceID,
-		CanCompact:  false,
-		CanReset:    false,
-		Location:    loc,
-	}, nil
-}
-
-func (b *DuckLakeStorageBackend) Compact(_ context.Context, _ *Engine, workspaceID int64) (StorageStats, error) {
-	return StorageStats{}, fmt.Errorf("compact is not supported in %s mode (tables are stored as Parquet in object storage)", StorageModeDuckLake)
-}
-
-func (b *DuckLakeStorageBackend) Reset(_ context.Context, _ int64) (StorageStats, error) {
-	return StorageStats{}, fmt.Errorf("reset is not supported in %s mode", StorageModeDuckLake)
-}
-
-func (b *DuckLakeStorageBackend) DeleteWorkspace(_ int64) error {
-	return nil
-}
-
-// duckLakeCatalogDSN normalizes DATABASE_URL / DUCKLAKE_CATALOG_URL into a
-// DuckLake metadata specifier (postgres:... or sqlite:...).
-func duckLakeCatalogDSN(raw string) (string, error) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return "", errors.New("DUCKLAKE_CATALOG_URL is empty")
-	}
-	lower := strings.ToLower(s)
-	switch {
-	case strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://"):
-		u, err := url.Parse(s)
-		if err != nil {
-			return "", fmt.Errorf("invalid Postgres catalog URL: %w", err)
-		}
-		if u.Host == "" {
-			return "", errors.New("invalid Postgres catalog URL: missing host")
-		}
-		return "postgres:" + s, nil
-	case strings.HasPrefix(lower, "postgres:"):
-		return s, nil
-	case strings.HasPrefix(lower, "sqlite:"):
-		path := strings.TrimPrefix(s, "sqlite:")
-		if path == "" || path == ":memory:" {
-			return "", errors.New("DUCKLAKE_CATALOG_URL cannot use an in-memory SQLite database; provide a PostgreSQL URL or file-backed SQLite path")
-		}
-		return "sqlite:" + path, nil
-	default:
-		return "", fmt.Errorf("unsupported DUCKLENS DuckLake catalog URL scheme in %q (expected postgres://, postgresql://, or sqlite:)", s)
-	}
 }
 
 // ---------------------------------------------------------------------------

@@ -200,81 +200,16 @@ func TestLocalStorageConcurrentQueriesRaceFree(t *testing.T) {
 	}
 }
 
-func TestDuckLakeStorageValidation(t *testing.T) {
-	cases := []struct {
-		name    string
-		cfg     StorageConfig
-		wantErr string
-	}{
-		{
-			name:    "missing data path and catalog",
-			cfg:     StorageConfig{Mode: StorageModeDuckLake},
-			wantErr: "DUCKLAKE_DATA_PATH is required",
-		},
-		{
-			name: "non-object-store data path",
-			cfg: StorageConfig{
-				Mode:               StorageModeDuckLake,
-				DuckLakeDataPath:   "/tmp/local/path",
-				DuckLakeCatalogURL: "postgres://user:pass@localhost:5432/ducklens",
-			},
-			wantErr: "object-store URI",
-		},
-		{
-			name: "missing catalog URL",
-			cfg: StorageConfig{
-				Mode:             StorageModeDuckLake,
-				DuckLakeDataPath: "s3://my-bucket/ducklens",
-			},
-			wantErr: "DUCKLAKE_CATALOG_URL",
-		},
-		{
-			name: "in-memory sqlite catalog rejected",
-			cfg: StorageConfig{
-				Mode:               StorageModeDuckLake,
-				DuckLakeDataPath:   "s3://my-bucket/ducklens",
-				DuckLakeCatalogURL: "sqlite::memory:",
-			},
-			wantErr: "in-memory SQLite",
-		},
-		{
-			name: "valid postgres catalog + s3 data path",
-			cfg: StorageConfig{
-				Mode:               StorageModeDuckLake,
-				DuckLakeDataPath:   "s3://my-bucket/ducklens/",
-				DuckLakeCatalogURL: "postgres://ducklens:secret@db.internal:5432/ducklens?sslmode=disable",
-			},
-		},
-		{
-			name: "valid file sqlite catalog + s3 data path",
-			cfg: StorageConfig{
-				Mode:               StorageModeDuckLake,
-				DuckLakeDataPath:   "s3://my-bucket/ducklens",
-				DuckLakeCatalogURL: "sqlite:storage/ducklake_catalog.sqlite",
-			},
-		},
+func TestCustomStorageBackendRegistration(t *testing.T) {
+	RegisterStorageBackend("custom_test", func(_ StorageConfig) (StorageBackend, error) {
+		return &MemoryStorageBackend{}, nil
+	})
+	b, err := NewStorageBackend(StorageConfig{Mode: "custom_test"})
+	if err != nil {
+		t.Fatalf("expected custom_test backend to resolve, got %v", err)
 	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			b, err := NewStorageBackend(tc.cfg)
-			if tc.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-					t.Fatalf("expected error containing %q, got %v", tc.wantErr, err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			stats, err := b.Stats(3)
-			if err != nil {
-				t.Fatalf("Stats: %v", err)
-			}
-			if stats.Mode != StorageModeDuckLake || stats.Location != "s3://my-bucket/ducklens/ws_3" {
-				t.Fatalf("unexpected ducklake stats: %+v", stats)
-			}
-		})
+	if b == nil {
+		t.Fatal("expected non-nil backend")
 	}
 }
 

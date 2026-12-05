@@ -8,10 +8,10 @@ import (
 	"go.laravel.com/inertia"
 	"go.laravel.com/web"
 
-	"app/policies"
-	"app/pykernel"
-	"app/services"
-	"app/telemetry"
+	"github.com/appsyslab/ducklens/policies"
+	"github.com/appsyslab/ducklens/pykernel"
+	"github.com/appsyslab/ducklens/services"
+	"github.com/appsyslab/ducklens/telemetry"
 )
 
 type ObservabilityPage struct {

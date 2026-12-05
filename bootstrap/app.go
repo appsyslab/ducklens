@@ -1,6 +1,9 @@
 package bootstrap
 
 import (
+	"maps"
+	"sync"
+
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
 	"go.laravel.com/config"
@@ -10,16 +13,34 @@ import (
 	"go.laravel.com/inertia"
 	"go.laravel.com/web"
 
-	"app/commands"
-	"app/database/migrations"
-	"app/models"
-	"app/resources"
-	"app/routes"
-	"app/services"
+	"github.com/appsyslab/ducklens/commands"
+	"github.com/appsyslab/ducklens/database/migrations"
+	"github.com/appsyslab/ducklens/models"
+	"github.com/appsyslab/ducklens/resources"
+	"github.com/appsyslab/ducklens/routes"
+	"github.com/appsyslab/ducklens/services"
 )
 
-func Options() laravel.Options {
+var (
+	shareHooksMu sync.RWMutex
+	shareHooks   []func(r *web.Request) (inertia.Props, error)
+)
+
+// RegisterSharedProps registers a hook whose returned Inertia props are merged
+// into every page response (used by extension packages such as ducklens-cloud
+// to inject optional SaaS UI props like orgName, plan, billingUrl, and teamUrl).
+func RegisterSharedProps(fn func(r *web.Request) (inertia.Props, error)) {
+	if fn == nil {
+		return
+	}
+	shareHooksMu.Lock()
+	defer shareHooksMu.Unlock()
+	shareHooks = append(shareHooks, fn)
+}
+
+func Options(packages ...laravel.Package) laravel.Options {
 	return laravel.Options{
+		Packages: packages,
 		Routes: laravel.Routes{
 			Web:    routes.Web,
 			API:    routes.API,
@@ -45,9 +66,22 @@ func Options() laravel.Options {
 }
 
 func share(r *web.Request) (inertia.Props, error) {
-	return inertia.Props{
+	props := inertia.Props{
 		"name":      config.From(r).App.Name,
 		"status":    r.Session().Get("status"),
 		"auth.user": models.CurrentUser(r),
-	}, nil
+	}
+
+	shareHooksMu.RLock()
+	hooks := append([]func(r *web.Request) (inertia.Props, error){}, shareHooks...)
+	shareHooksMu.RUnlock()
+
+	for _, hook := range hooks {
+		extra, err := hook(r)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(props, extra)
+	}
+	return props, nil
 }

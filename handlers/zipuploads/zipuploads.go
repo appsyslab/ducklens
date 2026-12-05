@@ -14,7 +14,7 @@ import (
 	"go.laravel.com/model"
 	"go.laravel.com/web"
 
-	"app/models"
+	"github.com/appsyslab/ducklens/models"
 )
 
 const maxExtractedBytes = 256 << 20 // 256 MB per extracted file limit

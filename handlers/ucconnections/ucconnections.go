@@ -10,9 +10,9 @@ import (
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
-	"app/duckengine"
-	"app/models"
-	"app/policies"
+	"github.com/appsyslab/ducklens/duckengine"
+	"github.com/appsyslab/ducklens/models"
+	"github.com/appsyslab/ducklens/policies"
 )
 
 type CreateUCConnection struct {

@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"testing"
 
-	"app/database/factories"
-	"app/telemetry"
-	"app/tests"
+	"github.com/appsyslab/ducklens/database/factories"
+	"github.com/appsyslab/ducklens/telemetry"
+	"github.com/appsyslab/ducklens/tests"
 )
 
 func TestObservabilityAdminPagePolicyAndTelemetryRecording(t *testing.T) {

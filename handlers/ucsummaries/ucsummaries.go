@@ -9,10 +9,10 @@ import (
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
-	"app/actions"
-	"app/models"
-	"app/policies"
-	"app/services"
+	"github.com/appsyslab/ducklens/actions"
+	"github.com/appsyslab/ducklens/models"
+	"github.com/appsyslab/ducklens/policies"
+	"github.com/appsyslab/ducklens/services"
 )
 
 type SummarizeUCRequest struct {

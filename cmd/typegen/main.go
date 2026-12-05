@@ -9,12 +9,12 @@ import (
 	"strings"
 	"time"
 
-	"app/duckengine"
-	"app/handlers/observability"
-	"app/handlers/workbench"
-	"app/models"
-	"app/pykernel"
-	"app/telemetry"
+	"github.com/appsyslab/ducklens/duckengine"
+	"github.com/appsyslab/ducklens/handlers/observability"
+	"github.com/appsyslab/ducklens/handlers/workbench"
+	"github.com/appsyslab/ducklens/models"
+	"github.com/appsyslab/ducklens/pykernel"
+	"github.com/appsyslab/ducklens/telemetry"
 )
 
 type namedType struct {
@@ -56,7 +56,7 @@ var unionOverrides = map[string]string{
 	"S3Profile.auth_type":      "'credential_chain' | 'keys' | 'anonymous'",
 	"S3Profile.url_style":      "'vhost' | 'path'",
 	"QueryHistoryItem.status":  "'ok' | 'error'",
-	"StorageStats.mode":        "'local' | 'ducklake' | 'memory'",
+	"StorageStats.mode":        "'local' | 'memory' | (string & {})",
 }
 
 func main() {

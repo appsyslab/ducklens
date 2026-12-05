@@ -3,9 +3,9 @@ package schemas
 import (
 	"go.laravel.com/web"
 
-	"app/actions"
-	"app/models"
-	"app/services"
+	"github.com/appsyslab/ducklens/actions"
+	"github.com/appsyslab/ducklens/models"
+	"github.com/appsyslab/ducklens/services"
 )
 
 func Index(r *web.Request) *web.Response {

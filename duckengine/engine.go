@@ -19,7 +19,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 
-	"app/telemetry"
+	"github.com/appsyslab/ducklens/telemetry"
 )
 
 var validIdentRe = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,63}$`)
@@ -806,6 +806,11 @@ func (e *Engine) openSession(ctx context.Context, sc SessionContext, strictUC bo
 	return conn, cleanup, nil
 }
 
+// EnsureExtension loads a DuckDB extension, installing it first if needed.
+func (e *Engine) EnsureExtension(ctx context.Context, conn *sql.Conn, ext string) error {
+	return e.ensureExtension(ctx, conn, ext)
+}
+
 func (e *Engine) ensureExtension(ctx context.Context, conn *sql.Conn, ext string) error {
 	ctx, span := tracing.Start(ctx, "duckdb.extension.load", "duckdb.extension", ext)
 	defer span.End()
@@ -969,6 +974,11 @@ func buildCreateViewSQL(src SourceSpec) string {
 
 func quoteIdent(s string) string {
 	return `"` + strings.ReplaceAll(strings.TrimSpace(s), `"`, `""`) + `"`
+}
+
+// QuoteLiteral returns a SQL single-quoted string literal safe for DuckDB statements.
+func QuoteLiteral(s string) string {
+	return quoteLiteral(s)
 }
 
 func quoteLiteral(s string) string {

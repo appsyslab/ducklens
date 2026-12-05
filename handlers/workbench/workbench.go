@@ -7,10 +7,10 @@ import (
 	"go.laravel.com/model"
 	"go.laravel.com/web"
 
-	"app/actions"
-	"app/duckengine"
-	"app/models"
-	"app/services"
+	"github.com/appsyslab/ducklens/actions"
+	"github.com/appsyslab/ducklens/duckengine"
+	"github.com/appsyslab/ducklens/models"
+	"github.com/appsyslab/ducklens/services"
 )
 
 type WorkbenchQuery struct {

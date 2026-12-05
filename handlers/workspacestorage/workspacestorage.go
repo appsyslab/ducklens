@@ -7,9 +7,9 @@ import (
 	"go.laravel.com/model"
 	"go.laravel.com/web"
 
-	"app/models"
-	"app/policies"
-	"app/services"
+	"github.com/appsyslab/ducklens/models"
+	"github.com/appsyslab/ducklens/policies"
+	"github.com/appsyslab/ducklens/services"
 )
 
 func Show(r *web.Request) *web.Response {

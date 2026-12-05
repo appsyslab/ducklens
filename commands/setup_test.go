@@ -40,77 +40,12 @@ func TestRunSetupLocalNonInteractive(t *testing.T) {
 	}
 }
 
-func TestRunSetupDuckLakeNonInteractive(t *testing.T) {
-	dir := t.TempDir()
-	envPath := filepath.Join(dir, ".env")
-	var out bytes.Buffer
-
-	err := RunSetup(context.Background(), SetupOptions{
-		Mode:             "ducklake",
-		EnvFile:          envPath,
-		DatabaseURL:      "postgres://ducklens:secret@pg:5432/ducklens?sslmode=disable",
-		DuckLakeDataPath: "s3://ducklens-data/prod",
-		S3Region:         "us-east-1",
-		S3Endpoint:       "minio:9000",
-		S3AccessKey:      "minioadmin",
-		S3SecretKey:      "minioadmin",
-		S3UseSSL:         false,
-		SkipMigrate:      true,
-		NonInteractive:   true,
-	}, strings.NewReader(""), &out, nil)
-	if err != nil {
-		t.Fatalf("RunSetup(ducklake) failed: %v", err)
-	}
-
-	vars, err := godotenv.Read(envPath)
-	if err != nil {
-		t.Fatalf("reading generated .env: %v", err)
-	}
-	if vars["DUCKLENS_STORAGE_MODE"] != "ducklake" {
-		t.Fatalf("expected ducklake mode, got %q", vars["DUCKLENS_STORAGE_MODE"])
-	}
-	if vars["DUCKLAKE_DATA_PATH"] != "s3://ducklens-data/prod" {
-		t.Fatalf("unexpected DUCKLAKE_DATA_PATH: %q", vars["DUCKLAKE_DATA_PATH"])
-	}
-	if vars["DUCKLAKE_S3_URL_STYLE"] != "path" {
-		t.Fatalf("expected auto path URL style for custom endpoint, got %q", vars["DUCKLAKE_S3_URL_STYLE"])
-	}
-	if vars["DUCKLAKE_S3_USE_SSL"] != "false" {
-		t.Fatalf("expected DUCKLAKE_S3_USE_SSL=false, got %q", vars["DUCKLAKE_S3_USE_SSL"])
-	}
-}
-
-func TestRunSetupDuckLakeValidationFailsWithoutDataPath(t *testing.T) {
-	dir := t.TempDir()
-	envPath := filepath.Join(dir, ".env")
-	var out bytes.Buffer
-
-	err := RunSetup(context.Background(), SetupOptions{
-		Mode:           "ducklake",
-		EnvFile:        envPath,
-		DatabaseURL:    "postgres://ducklens:secret@pg:5432/ducklens",
-		SkipMigrate:    true,
-		NonInteractive: true,
-	}, strings.NewReader(""), &out, nil)
-	if err == nil || !strings.Contains(err.Error(), "DUCKLAKE_DATA_PATH") {
-		t.Fatalf("expected DUCKLAKE_DATA_PATH validation error, got %v", err)
-	}
-}
-
 func TestRunSetupInteractivePrompts(t *testing.T) {
 	dir := t.TempDir()
 	envPath := filepath.Join(dir, ".env")
 	var out bytes.Buffer
 
-	// Interactive answers: mode, database URL, data path, region, endpoint, access key, secret key
-	stdin := strings.Join([]string{
-		"ducklake",
-		"postgres://user:pass@db.example.com:5432/ducklens",
-		"s3://acme-lake/ducklens",
-		"us-west-2",
-		"",
-		"",
-	}, "\n") + "\n"
+	stdin := "memory\nsqlite::memory:\n"
 
 	err := RunSetup(context.Background(), SetupOptions{
 		EnvFile:     envPath,
@@ -124,7 +59,7 @@ func TestRunSetupInteractivePrompts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading generated .env: %v", err)
 	}
-	if vars["DUCKLENS_STORAGE_MODE"] != "ducklake" || vars["DUCKLAKE_DATA_PATH"] != "s3://acme-lake/ducklens" {
+	if vars["DUCKLENS_STORAGE_MODE"] != "memory" || vars["DATABASE_URL"] != "sqlite::memory:" {
 		t.Fatalf("unexpected interactive env vars: %+v", vars)
 	}
 }

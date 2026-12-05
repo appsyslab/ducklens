@@ -7,8 +7,8 @@ import (
 	"go.laravel.com/crypt"
 	"go.laravel.com/model"
 
-	"app/duckengine"
-	"app/models"
+	"github.com/appsyslab/ducklens/duckengine"
+	"github.com/appsyslab/ducklens/models"
 )
 
 func LoadUserContext(ctx context.Context, userID int64) (duckengine.SessionContext, error) {

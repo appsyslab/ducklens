@@ -7,13 +7,13 @@ import (
 
 	laravel "go.laravel.com"
 
-	"app/bootstrap"
-	"app/commands"
+	"github.com/appsyslab/ducklens/bootstrap"
+	"github.com/appsyslab/ducklens/commands"
 )
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "setup" {
-		os.Exit(commands.RunSetupCLI(os.Args[2:], bootstrap.Options))
+		os.Exit(commands.RunSetupCLI(os.Args[2:], func() laravel.Options { return bootstrap.Options() }))
 	}
 	laravel.Run(bootstrap.Options())
 }

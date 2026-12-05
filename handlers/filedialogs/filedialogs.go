@@ -10,6 +10,10 @@ import (
 	"go.laravel.com/web"
 )
 
+type PickRequest struct {
+	Mode string `json:"mode"`
+}
+
 func Store(r *web.Request) *web.Response {
 	if runtime.GOOS != "darwin" {
 		return web.JSON(map[string]any{
@@ -17,7 +21,18 @@ func Store(r *web.Request) *web.Response {
 		}).WithStatus(http.StatusNotImplemented)
 	}
 
+	mode := "file"
+	if req, err := r.Bind[PickRequest](); err == nil && strings.TrimSpace(req.Mode) != "" {
+		mode = strings.ToLower(strings.TrimSpace(req.Mode))
+	} else if q, err := r.Query[PickRequest](); err == nil && strings.TrimSpace(q.Mode) != "" {
+		mode = strings.ToLower(strings.TrimSpace(q.Mode))
+	}
+
 	script := `POSIX path of (choose file with prompt "Select a local CSV or Parquet file")`
+	if mode == "folder" {
+		script = `POSIX path of (choose folder with prompt "Select a local Delta Lake, Iceberg, or data folder")`
+	}
+
 	cmd := exec.CommandContext(r, "osascript", "-e", script)
 
 	var stdout, stderr bytes.Buffer
@@ -39,6 +54,10 @@ func Store(r *web.Request) *web.Response {
 	}
 
 	selected := strings.TrimSpace(stdout.String())
+	if mode == "folder" && len(selected) > 1 {
+		selected = strings.TrimRight(selected, "/")
+	}
+
 	return web.JSON(map[string]any{
 		"cancelled": false,
 		"path":      selected,

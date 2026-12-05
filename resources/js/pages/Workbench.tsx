@@ -797,7 +797,7 @@ export default function Workbench({
                   {sources.length === 0 ? (
                     <div className="rounded-xl border border-dashed border-slate-300 dark:border-white/15 bg-slate-50/50 dark:bg-white/[0.02] p-3.5 text-center space-y-2.5">
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Load local files via Finder, upload a <code className="text-cyan-400">.zip</code>, or mount S3.
+                        Load local files or folders, upload a <code className="text-cyan-400">.zip</code>, or mount S3.
                       </p>
                       <button
                         type="button"

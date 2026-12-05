@@ -32,7 +32,7 @@ DuckLens follows the **Open-Core Go Module** architecture:
 ## 3. Implemented Product Capabilities (`v0.2.0`)
 
 ### 3.1 Data Sources & Catalog Connectivity
-- **Local Files & Globs:** Native macOS Finder picker (`/local-files/pick`) and path/glob input for Parquet and CSV files with reader options (`delimiter`, `header`, `ignore_errors`, `hive_partitioning`, `union_by_name`).
+- **Local Files, Folders & Globs:** Cross-platform native file and folder picker (`/local-files/pick` on macOS, Linux, and Windows) with a server-side headless directory browser fallback (`/local-files/browse`) and path/glob input for Parquet and CSV files with reader options (`delimiter`, `header`, `ignore_errors`, `hive_partitioning`, `union_by_name`).
 - **ZIP Auto-Extraction:** Drag-and-drop `.zip` upload (`/sources/upload-zip`, 128 MiB cap) that extracts CSV/Parquet files into managed workspace storage and registers them automatically.
 - **S3 & S3-Compatible Storage:** Visual S3 prefix browser (`/s3/browse`) and encrypted S3 profiles (`/s3-profiles`) supporting AWS credential chain/profiles, explicit keys + session tokens, anonymous access, and custom endpoints (Cloudflare R2, MinIO, GCS interop) with `vhost`/`path` URL style.
 - **Databricks Unity Catalog:** Encrypted UC connection manager (`/uc-connections`) loading DuckDB `delta` + `unity_catalog` (with `uc_catalog` fallback) to browse schemas/tables, sample rows, run `SUMMARIZE`, and join Delta tables directly in SQL.

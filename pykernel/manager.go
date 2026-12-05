@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -290,8 +291,28 @@ func (m *Manager) getOrStart(key string) (*kernelProcess, error) {
 	return kp, nil
 }
 
+func venvPythonCandidates(venvDir string) []string {
+	return venvPythonCandidatesForOS(venvDir, runtime.GOOS)
+}
+
+func venvPythonCandidatesForOS(venvDir, goos string) []string {
+	if goos == "windows" {
+		return []string{
+			filepath.Join(venvDir, "Scripts", "python.exe"),
+			filepath.Join(venvDir, "Scripts", "python3.exe"),
+			filepath.Join(venvDir, "bin", "python3"),
+			filepath.Join(venvDir, "bin", "python"),
+		}
+	}
+	return []string{
+		filepath.Join(venvDir, "bin", "python3"),
+		filepath.Join(venvDir, "bin", "python"),
+		filepath.Join(venvDir, "Scripts", "python.exe"),
+	}
+}
+
 func resolvePythonBin(configured string) (string, error) {
-	candidates := make([]string, 0, 8)
+	candidates := make([]string, 0, 12)
 	if configured != "" {
 		candidates = append(candidates, configured)
 	}
@@ -299,16 +320,10 @@ func resolvePythonBin(configured string) (string, error) {
 		candidates = append(candidates, envBin)
 	}
 	if venv := strings.TrimSpace(os.Getenv("VIRTUAL_ENV")); venv != "" {
-		candidates = append(candidates,
-			filepath.Join(venv, "bin", "python3"),
-			filepath.Join(venv, "bin", "python"),
-		)
+		candidates = append(candidates, venvPythonCandidates(venv)...)
 	}
 	for _, localVenv := range []string{".venv", "venv"} {
-		candidates = append(candidates,
-			filepath.Join(localVenv, "bin", "python3"),
-			filepath.Join(localVenv, "bin", "python"),
-		)
+		candidates = append(candidates, venvPythonCandidates(localVenv)...)
 	}
 
 	for _, c := range candidates {

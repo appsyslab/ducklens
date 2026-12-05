@@ -1,6 +1,8 @@
 package pykernel
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 )
@@ -63,5 +65,41 @@ func TestRedactURL(t *testing.T) {
 	}
 	if got2 := RedactURL("https://nexus.corp.local/repository/pypi/simple"); got2 != "https://nexus.corp.local/repository/pypi/simple" {
 		t.Fatalf("unexpected redaction of credential-free URL: %q", got2)
+	}
+}
+
+func TestVenvPythonCandidatesWindowsAndUnix(t *testing.T) {
+	winCandidates := venvPythonCandidatesForOS("/tmp/myvenv", "windows")
+	if len(winCandidates) < 2 || winCandidates[0] != filepath.Join("/tmp/myvenv", "Scripts", "python.exe") {
+		t.Fatalf("expected Scripts/python.exe first on windows, got %#v", winCandidates)
+	}
+
+	unixCandidates := venvPythonCandidatesForOS("/tmp/myvenv", "linux")
+	if len(unixCandidates) < 3 || unixCandidates[0] != filepath.Join("/tmp/myvenv", "bin", "python3") {
+		t.Fatalf("expected bin/python3 first on unix, got %#v", unixCandidates)
+	}
+	if unixCandidates[2] != filepath.Join("/tmp/myvenv", "Scripts", "python.exe") {
+		t.Fatalf("expected Scripts/python.exe fallback candidate, got %#v", unixCandidates)
+	}
+
+	// Verify resolvePythonBin picks up <VIRTUAL_ENV>/Scripts/python.exe
+	fakeVenv := t.TempDir()
+	winPy := filepath.Join(fakeVenv, "Scripts", "python.exe")
+	if err := os.MkdirAll(filepath.Dir(winPy), 0o755); err != nil {
+		t.Fatalf("mkdir Scripts: %v", err)
+	}
+	if err := os.WriteFile(winPy, []byte(""), 0o755); err != nil {
+		t.Fatalf("write fake python.exe: %v", err)
+	}
+	t.Setenv("DUCKLENS_PYTHON_BIN", "")
+	t.Setenv("VIRTUAL_ENV", fakeVenv)
+
+	got, err := resolvePythonBin("")
+	if err != nil {
+		t.Fatalf("resolvePythonBin failed: %v", err)
+	}
+	wantAbs, _ := filepath.Abs(winPy)
+	if got != wantAbs {
+		t.Fatalf("expected %q, got %q", wantAbs, got)
 	}
 }

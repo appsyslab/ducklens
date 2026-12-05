@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -66,11 +68,53 @@ func (p SecurityPolicy) IsLocalPathAllowed(rawPath string) bool {
 	absTarget = filepath.Clean(absTarget)
 
 	for _, dir := range p.AllowedDirs {
-		if absTarget == dir || strings.HasPrefix(absTarget, dir+string(os.PathSeparator)) {
+		if isPathWithinDir(absTarget, dir) {
 			return true
 		}
 	}
 	return false
+}
+
+func isPathWithinDir(target, dir string) bool {
+	return isPathWithinDirForOS(target, dir, runtime.GOOS == "windows")
+}
+
+func isPathWithinDirForOS(target, dir string, isWindows bool) bool {
+	if isWindows {
+		t := strings.ToLower(path.Clean(strings.ReplaceAll(strings.TrimSpace(target), "\\", "/")))
+		d := strings.ToLower(path.Clean(strings.ReplaceAll(strings.TrimSpace(dir), "\\", "/")))
+		if t == d {
+			return true
+		}
+		// Handle Windows drive-letter paths (e.g. C:\ or C:\Data) consistently.
+		if len(d) >= 2 && d[1] == ':' {
+			if len(t) < 2 || t[1] != ':' || t[0] != d[0] {
+				return false
+			}
+			d = strings.TrimSuffix(d, "/")
+			t = strings.TrimSuffix(t, "/")
+			if t == d {
+				return true
+			}
+			return strings.HasPrefix(t, d+"/")
+		}
+		rel, err := filepath.Rel(d, t)
+		if err != nil {
+			return false
+		}
+		return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+	}
+
+	t := filepath.Clean(target)
+	d := filepath.Clean(dir)
+	if t == d {
+		return true
+	}
+	rel, err := filepath.Rel(d, t)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
 type Services struct {

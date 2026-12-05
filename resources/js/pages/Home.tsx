@@ -41,7 +41,7 @@ export default function Home() {
 
   return (
     <SiteLayout active="home">
-      <Head title="A Simpler Way to Query Databricks, S3 & Local Files" />
+      <Head title="A visual way to run notebooks and queries using duckdb against your data" />
 
       {/* Hero Section */}
       <section className="mx-auto max-w-6xl px-4 sm:px-6 pt-16 pb-12 sm:pt-24 sm:pb-16">
@@ -52,10 +52,11 @@ export default function Home() {
           </div>
 
           <h1 className="font-display text-4xl sm:text-6xl font-bold tracking-tight text-slate-900 dark:text-white leading-[1.08]">
-            A simpler workspace for{' '}
+            A visual way to run{' '}
             <span className="bg-gradient-to-r from-cyan-400 via-sky-400 to-amber-400 bg-clip-text text-transparent">
-              queries and notebooks.
-            </span>
+              notebooks and queries
+            </span>{' '}
+            using duckdb against your data.
           </h1>
 
           <p className="mt-5 text-base sm:text-lg text-slate-600 dark:text-slate-300 leading-relaxed max-w-2xl mx-auto">

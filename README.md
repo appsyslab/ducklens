@@ -1,8 +1,19 @@
 # DuckLens
 
-**A simpler workspace for queries and notebooks across Databricks, Amazon S3, and local files.**
+**A visual way to run notebooks and queries using duckdb against your data.**
 
 DuckLens is an open-source visual workbench powered by the native **DuckDB** engine and built with **Laravel for Go (`go.laravel.com`)**, **Inertia.js**, **React**, **TypeScript**, and **Tailwind CSS v4**.
+
+## Screenshots
+
+### Landing & Overview
+![DuckLens Overview](docs/screenshots/home.png)
+
+### SQL Workbench & Live Results
+![DuckLens SQL Workbench](docs/screenshots/workbench.png)
+
+### OpenTelemetry Observability & Python Venv Admin
+![DuckLens Observability Admin](docs/screenshots/observability.png)
 
 ## Key Features
 

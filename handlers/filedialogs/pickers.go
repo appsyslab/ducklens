@@ -40,7 +40,7 @@ func pickLinux(ctx context.Context, mode string, runner CommandRunner, getenv En
 	}
 	if strings.TrimSpace(getenv("DISPLAY")) == "" && strings.TrimSpace(getenv("WAYLAND_DISPLAY")) == "" {
 		return PickerResult{}, &UnsupportedError{
-			Message: "No graphical desktop session detected (DISPLAY/WAYLAND_DISPLAY not set). Use the built-in directory browser or enter a path directly.",
+			Message: "No desktop session found (DISPLAY/WAYLAND_DISPLAY not set). Select a file or folder below, or type a path.",
 		}
 	}
 
@@ -90,7 +90,7 @@ func pickLinux(ctx context.Context, mode string, runner CommandRunner, getenv En
 
 	if chosen == nil {
 		return PickerResult{}, &UnsupportedError{
-			Message: "No native dialog tool found (install zenity, kdialog, or yad). Use the built-in directory browser or enter a path directly.",
+			Message: "No system dialog tool found (install zenity, kdialog, or yad). Select a file or folder below, or type a path.",
 		}
 	}
 
@@ -129,7 +129,7 @@ func pickWindows(ctx context.Context, mode string, runner CommandRunner) (Picker
 	}
 	if shellBin == "" {
 		return PickerResult{}, &UnsupportedError{
-			Message: "PowerShell was not found to open a native Windows file dialog. Use the built-in directory browser or enter a path directly.",
+			Message: "PowerShell was not found. Select a file or folder below, or type a path.",
 		}
 	}
 
@@ -139,7 +139,7 @@ func pickWindows(ctx context.Context, mode string, runner CommandRunner) (Picker
 			`Add-Type -AssemblyName System.Windows.Forms; ` +
 			`$d = New-Object System.Windows.Forms.FolderBrowserDialog; ` +
 			`$d.Description = 'Select a local data folder'; ` +
-			`$d.UseDescriptionForTitle = $true; ` +
+			`if ($d.PSObject.Properties['UseDescriptionForTitle']) { $d.UseDescriptionForTitle = $true }; ` +
 			`if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::WriteLine($d.SelectedPath); exit 0 }; ` +
 			`exit 10`
 	} else {
@@ -173,6 +173,6 @@ func pickWindows(ctx context.Context, mode string, runner CommandRunner) (Picker
 
 func pickUnsupported() (PickerResult, error) {
 	return PickerResult{}, &UnsupportedError{
-		Message: "Native file picker is not supported on this operating system. Use the built-in directory browser or enter a path directly.",
+		Message: "System file picker is not supported on this OS. Select a file or folder below, or type a path.",
 	}
 }

@@ -174,7 +174,7 @@ func Store(r *web.Request) *web.Response {
 	}
 
 	selected := strings.TrimSpace(res.Path)
-	if svc := services.From(r); svc != nil && !svc.Security.IsLocalPathAllowed(selected) {
+	if svc := services.From(r); svc != nil && !isPathAllowedWithSymlinks(svc.Security, selected) {
 		return web.JSON(map[string]any{
 			"error": "Selected path is outside the allowed directories configured in DUCKLENS_ALLOWED_DIRS.",
 		}).WithStatus(http.StatusForbidden)
@@ -360,30 +360,36 @@ func isSupportedDataFile(name string) bool {
 		strings.HasSuffix(lower, ".csv.gz")
 }
 
-// isPathAllowedWithSymlinks checks whether target is allowed under sec.AllowedDirs,
-// also accepting paths whose symlink-resolved form falls under a symlink-resolved
-// allowed directory (e.g. macOS /var -> /private/var).
+// isPathAllowedWithSymlinks checks whether target (and its symlink-resolved
+// path, when it exists) is allowed under sec.AllowedDirs. It also resolves
+// symlinks in AllowedDirs so macOS paths like /var -> /private/var match.
 func isPathAllowedWithSymlinks(sec services.SecurityPolicy, target string) bool {
-	if sec.IsLocalPathAllowed(target) {
+	if len(sec.AllowedDirs) == 0 {
 		return true
 	}
+
 	resolvedDirs := make([]string, 0, len(sec.AllowedDirs))
 	for _, d := range sec.AllowedDirs {
 		if rd, err := filepath.EvalSymlinks(d); err == nil {
 			resolvedDirs = append(resolvedDirs, rd)
 		}
 	}
-	if len(resolvedDirs) == 0 {
-		return false
-	}
 	resolvedPolicy := services.SecurityPolicy{AllowedDirs: resolvedDirs}
-	if resolvedPolicy.IsLocalPathAllowed(target) {
-		return true
+
+	checkCandidate := func(candidate string) bool {
+		if sec.IsLocalPathAllowed(candidate) {
+			return true
+		}
+		return len(resolvedDirs) > 0 && resolvedPolicy.IsLocalPathAllowed(candidate)
 	}
+
+	// If target exists on disk, its symlink-resolved path MUST be allowed so a
+	// symlink inside an allowed directory cannot escape outside AllowedDirs.
 	if rt, err := filepath.EvalSymlinks(target); err == nil {
-		return resolvedPolicy.IsLocalPathAllowed(rt)
+		return checkCandidate(rt)
 	}
-	return false
+
+	return checkCandidate(target)
 }
 
 func isLoopbackRequest(req *http.Request) bool {

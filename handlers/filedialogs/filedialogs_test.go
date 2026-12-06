@@ -306,6 +306,9 @@ func TestLoopbackGatingAndSymlinkAllowlist(t *testing.T) {
 	}
 
 	sec := services.SecurityPolicy{AllowedDirs: []string{allowedDir}}
+	if isPathAllowedWithSymlinks(sec, escapeLink) {
+		t.Fatalf("expected unresolved symlink escaping allowedDir to be rejected")
+	}
 	resolvedEscape, err := filepath.EvalSymlinks(escapeLink)
 	if err != nil {
 		t.Fatalf("EvalSymlinks: %v", err)

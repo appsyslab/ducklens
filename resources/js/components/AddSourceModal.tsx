@@ -135,7 +135,7 @@ export default function AddSourceModal({
     setLocalBrowserLoading(false);
 
     if (!res.ok || res.data.error) {
-      setError(res.data.error ?? 'Could not browse local directory.');
+      setError(res.data.error ?? 'Could not open this folder.');
       return;
     }
 
@@ -166,12 +166,12 @@ export default function AddSourceModal({
       if (res.data.fallback === 'browse') {
         setLocalBrowserNotice(
           res.data.error ??
-            'Native file dialog is unavailable in this environment. Browse local files below or enter a path directly.',
+            'Cannot open the system picker here. Select a file or folder below, or type a path.',
         );
         await browseLocalDirectory(localBrowserPath);
         return;
       }
-      setError(res.data.error ?? 'Could not open file picker.');
+      setError(res.data.error ?? 'Could not open the system picker.');
       return;
     }
 
@@ -310,6 +310,7 @@ export default function AddSourceModal({
     setPath('');
     setPickedFolder(null);
     setLocalBrowserOpen(false);
+    setLocalBrowserNotice(null);
     onClose();
   }
 
@@ -490,7 +491,7 @@ export default function AddSourceModal({
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  {mode === 's3' ? 'S3 URI (supports globs)' : 'Local File, Folder, or Glob Path'}
+                  {mode === 's3' ? 'S3 path (supports *)' : 'File or folder path'}
                 </label>
                 <div className="flex gap-2">
                   <input
@@ -513,7 +514,7 @@ export default function AddSourceModal({
                       className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 hover:bg-cyan-500/20 disabled:opacity-50 px-3 py-2 text-xs font-medium text-cyan-700 dark:text-cyan-300 transition cursor-pointer"
                     >
                       <Cloud className="h-3.5 w-3.5" />
-                      {browsingS3 ? 'Listing...' : 'Browse S3'}
+                      {browsingS3 ? 'Listing...' : 'List files'}
                     </button>
                   )}
                 </div>
@@ -527,7 +528,7 @@ export default function AddSourceModal({
                       className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 hover:bg-cyan-500/20 disabled:opacity-50 px-2.5 py-1.5 text-xs font-medium text-cyan-700 dark:text-cyan-300 transition cursor-pointer"
                     >
                       <FileSpreadsheet className="h-3.5 w-3.5" />
-                      {pickingMode === 'file' ? 'Opening...' : 'Browse File'}
+                      {pickingMode === 'file' ? 'Opening...' : 'Select file'}
                     </button>
                     <button
                       type="button"
@@ -536,11 +537,11 @@ export default function AddSourceModal({
                       className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 hover:bg-cyan-500/20 disabled:opacity-50 px-2.5 py-1.5 text-xs font-medium text-cyan-700 dark:text-cyan-300 transition cursor-pointer"
                     >
                       <FolderOpen className="h-3.5 w-3.5" />
-                      {pickingMode === 'folder' ? 'Opening...' : 'Browse Folder'}
+                      {pickingMode === 'folder' ? 'Opening...' : 'Select folder'}
                     </button>
                     {pickedFolder && (
                       <div className="ml-auto inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-black/30 p-0.5 text-[11px]">
-                        <span className="px-1.5 text-slate-500 dark:text-slate-400">Glob:</span>
+                        <span className="px-1.5 text-slate-500 dark:text-slate-400">File type:</span>
                         {(['parquet', 'csv', 'tsv'] as const).map((ext) => (
                           <button
                             key={ext}
@@ -589,29 +590,29 @@ export default function AddSourceModal({
                         <button
                           type="button"
                           onClick={() => {
-                            applyPickedFolder(localBrowserPath, 'parquet');
+                            applyPickedFolder(localBrowserPath, folderGlobExt);
                             setLocalBrowserOpen(false);
                           }}
                           className="shrink-0 rounded-md border border-cyan-500/35 bg-cyan-500/10 px-2 py-1 text-[11px] font-medium text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/20 cursor-pointer"
                         >
-                          Use Folder
+                          Use this folder
                         </button>
                       )}
                       <button
                         type="button"
                         onClick={() => setLocalBrowserOpen(false)}
                         className="rounded-md p-1 text-slate-400 hover:bg-white/10 hover:text-slate-200 cursor-pointer"
-                        aria-label="Close directory browser"
+                        aria-label="Close folder list"
                       >
                         <X className="h-3.5 w-3.5" />
                       </button>
                     </div>
                     <div className="max-h-40 overflow-auto space-y-0.5">
                       {localBrowserLoading ? (
-                        <p className="px-2 py-2 text-[11px] text-slate-500">Loading directory...</p>
+                        <p className="px-2 py-2 text-[11px] text-slate-500">Loading folder...</p>
                       ) : localBrowserEntries.length === 0 ? (
                         <p className="px-2 py-2 text-[11px] text-slate-500">
-                          No subdirectories or supported data files (.parquet, .csv, .tsv, .csv.gz) in this folder.
+                          No folders or data files (.parquet, .csv, .tsv, .csv.gz) found here.
                         </p>
                       ) : (
                         localBrowserEntries.map((entry) => (

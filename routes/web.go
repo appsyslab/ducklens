@@ -64,6 +64,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Get("/sources/{source}/sample", samples.Show).Name("sources.sample")
 		route.Post("/sources/{source}/summarize", summaries.Store).Name("sources.summarize")
 		route.Post("/local-files/pick", filedialogs.Store).Name("localfiles.pick")
+		route.Post("/local-files/browse", filedialogs.Browse).Name("localfiles.browse")
 
 		route.Post("/workspaces", workspaces.Store).Name("workspaces.store")
 		route.Delete("/workspaces/{workspace}", workspaces.Destroy).Name("workspaces.destroy")

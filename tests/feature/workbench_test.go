@@ -3,8 +3,10 @@ package feature_test
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"mime/multipart"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 	"go.laravel.com/laraveltest"
 
 	"github.com/appsyslab/ducklens/database/factories"
+	"github.com/appsyslab/ducklens/handlers/filedialogs"
 	"github.com/appsyslab/ducklens/models"
 	"github.com/appsyslab/ducklens/tests"
 )
@@ -451,6 +454,112 @@ func TestSecurityPoliciesAllowedDirsPythonToggleAndLoginRateLimit(t *testing.T) 
 	if !strings.Contains(throttled.Body, "Too many login attempts") {
 		t.Fatalf("expected rate-limit error message, got %s", throttled.Body)
 	}
+}
+
+func TestLocalFilesPickAndBrowseEndpoints(t *testing.T) {
+	allowedDir := t.TempDir()
+	outsideDir := t.TempDir()
+
+	subDir := filepath.Join(allowedDir, "sub")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatalf("mkdir sub: %v", err)
+	}
+	parquetFile := filepath.Join(allowedDir, "events.parquet")
+	if err := os.WriteFile(parquetFile, []byte("stub"), 0o644); err != nil {
+		t.Fatalf("write parquet stub: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(allowedDir, "notes.txt"), []byte("ignore"), 0o644); err != nil {
+		t.Fatalf("write txt stub: %v", err)
+	}
+	escapeLink := filepath.Join(allowedDir, "escape_link")
+	_ = os.Symlink(outsideDir, escapeLink)
+
+	// 1. Without DUCKLENS_ALLOWED_DIRS, non-loopback /local-files/browse is blocked (403)
+	unrestrictedClient := tests.New(t)
+	u1 := unrestrictedClient.Create(factories.User)
+	unrestrictedClient.ActingAs(&u1).PostJSON("/local-files/browse", map[string]any{}).AssertForbidden()
+
+	// 2. With DUCKLENS_ALLOWED_DIRS configured, test pick + browse
+	client := tests.New(t, laraveltest.Env(map[string]string{
+		"DUCKLENS_ALLOWED_DIRS": allowedDir,
+	}))
+	user := client.Create(factories.User)
+	authed := client.ActingAs(&user)
+
+	// 2a. Default file mode pick succeeds when path is allowed
+	restore := filedialogs.SetPickerForTest(func(_ context.Context, mode string) (filedialogs.PickerResult, error) {
+		if mode != filedialogs.ModeFile {
+			t.Fatalf("expected default mode=file, got %q", mode)
+		}
+		return filedialogs.PickerResult{Path: parquetFile, Mode: mode}, nil
+	})
+	pickRes := authed.PostJSON("/local-files/pick", nil).AssertOK()
+	restore()
+	if !strings.Contains(pickRes.Body, "events.parquet") {
+		t.Fatalf("expected picked file path in response, got %s", pickRes.Body)
+	}
+
+	// 2b. Folder mode pick succeeds
+	restore = filedialogs.SetPickerForTest(func(_ context.Context, mode string) (filedialogs.PickerResult, error) {
+		if mode != filedialogs.ModeFolder {
+			t.Fatalf("expected mode=folder, got %q", mode)
+		}
+		return filedialogs.PickerResult{Path: subDir, Mode: mode}, nil
+	})
+	folderRes := authed.PostJSON("/local-files/pick", map[string]any{"mode": "folder"}).AssertOK()
+	restore()
+	if !strings.Contains(folderRes.Body, `"mode":"folder"`) {
+		t.Fatalf("expected folder mode in response, got %s", folderRes.Body)
+	}
+
+	// 2c. Pick outside DUCKLENS_ALLOWED_DIRS is forbidden (403)
+	restore = filedialogs.SetPickerForTest(func(_ context.Context, mode string) (filedialogs.PickerResult, error) {
+		return filedialogs.PickerResult{Path: filepath.Join(outsideDir, "secret.csv"), Mode: mode}, nil
+	})
+	authed.PostJSON("/local-files/pick", map[string]any{"mode": "file"}).AssertForbidden()
+	restore()
+
+	// 2d. Headless/unsupported picker returns 501 with fallback: "browse"
+	restore = filedialogs.SetPickerForTest(func(_ context.Context, _ string) (filedialogs.PickerResult, error) {
+		return filedialogs.PickerResult{}, &filedialogs.UnsupportedError{Message: "headless session"}
+	})
+	unsupportedRes := authed.PostJSON("/local-files/pick", map[string]any{"mode": "file"}).AssertStatus(http.StatusNotImplemented)
+	restore()
+	if !strings.Contains(unsupportedRes.Body, `"fallback":"browse"`) {
+		t.Fatalf("expected fallback=browse in 501 response, got %s", unsupportedRes.Body)
+	}
+
+	// 2e. /local-files/browse lists supported files + subdirs, excludes .txt and symlink escapes
+	browseRes := authed.PostJSON("/local-files/browse", map[string]any{"path": allowedDir}).AssertOK()
+	var browsePayload struct {
+		Path    string                    `json:"path"`
+		Entries []filedialogs.BrowseEntry `json:"entries"`
+	}
+	if err := json.Unmarshal([]byte(browseRes.Body), &browsePayload); err != nil {
+		t.Fatalf("decode browse response: %v", err)
+	}
+	foundSub, foundParquet := false, false
+	for _, e := range browsePayload.Entries {
+		if e.Name == "notes.txt" {
+			t.Fatalf("unsupported .txt file should not be listed")
+		}
+		if e.Name == "escape_link" {
+			t.Fatalf("symlink escaping DUCKLENS_ALLOWED_DIRS should not be listed")
+		}
+		if e.Name == "sub" && e.IsDir {
+			foundSub = true
+		}
+		if e.Name == "events.parquet" && !e.IsDir {
+			foundParquet = true
+		}
+	}
+	if !foundSub || !foundParquet {
+		t.Fatalf("expected sub dir and events.parquet in browse entries, got %+v", browsePayload.Entries)
+	}
+
+	// 2f. /local-files/browse rejects paths outside DUCKLENS_ALLOWED_DIRS and symlink escapes
+	authed.PostJSON("/local-files/browse", map[string]any{"path": outsideDir}).AssertForbidden()
+	authed.PostJSON("/local-files/browse", map[string]any{"path": escapeLink}).AssertForbidden()
 }
 
 func itoa(n int64) string {

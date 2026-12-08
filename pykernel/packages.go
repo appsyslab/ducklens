@@ -168,8 +168,7 @@ func (m *Manager) EnsureVenv(ctx context.Context) (string, error) {
 		}
 	}
 	for _, localVenv := range []string{".venv", "venv"} {
-		for _, bin := range []string{"python3", "python"} {
-			p := filepath.Join(localVenv, "bin", bin)
+		for _, p := range venvPythonCandidates(localVenv) {
 			if info, err := os.Stat(p); err == nil && !info.IsDir() {
 				if abs, err := filepath.Abs(p); err == nil {
 					return abs, nil
@@ -194,11 +193,12 @@ func (m *Manager) EnsureVenv(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("creating Python virtual environment at %s: %w (%s)", venvDir, err, strings.TrimSpace(string(out)))
 	}
 
-	venvPy := filepath.Join(venvDir, "bin", "python3")
-	if _, err := os.Stat(venvPy); err != nil {
-		venvPy = filepath.Join(venvDir, "bin", "python")
+	for _, candidate := range venvPythonCandidates(venvDir) {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate, nil
+		}
 	}
-	return venvPy, nil
+	return filepath.Join(venvDir, "bin", "python3"), nil
 }
 
 // InstallPackages installs the requested packages into the DuckLens Python venv using PipConfig.

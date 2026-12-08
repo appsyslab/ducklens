@@ -1,5 +1,15 @@
 import { useState, type DragEvent, type FormEvent } from 'react';
-import { Cloud, FileArchive, Folder, FolderOpen, Sparkles, Upload, X } from 'lucide-react';
+import {
+  ArrowUp,
+  Cloud,
+  FileArchive,
+  FileSpreadsheet,
+  Folder,
+  FolderOpen,
+  Sparkles,
+  Upload,
+  X,
+} from 'lucide-react';
 import { apiFetch, getXsrfToken } from '../lib/csrf';
 import type { DataSource, S3Profile } from '../types';
 
@@ -11,6 +21,15 @@ interface AddSourceModalProps {
   workspaceId: number;
   demoPath: string;
 }
+
+interface LocalBrowseEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size?: number;
+}
+
+type FolderGlobExt = 'auto' | 'parquet' | 'csv' | 'tsv';
 
 export default function AddSourceModal({
   open,
@@ -24,6 +43,8 @@ export default function AddSourceModal({
   const [name, setName] = useState('');
   const [format, setFormat] = useState<'auto' | 'parquet' | 'csv' | 'delta' | 'iceberg'>('auto');
   const [path, setPath] = useState('');
+  const [pickedFolder, setPickedFolder] = useState<string | null>(null);
+  const [folderGlobExt, setFolderGlobExt] = useState<FolderGlobExt>('auto');
   const [s3ProfileId, setS3ProfileId] = useState<string>('');
   const [delimiter, setDelimiter] = useState('');
   const [hivePartitioning, setHivePartitioning] = useState(false);
@@ -32,7 +53,13 @@ export default function AddSourceModal({
   const [zipFile, setZipFile] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [browsing, setBrowsing] = useState<'file' | 'folder' | null>(null);
+  const [pickingMode, setPickingMode] = useState<'file' | 'folder' | null>(null);
+  const [localBrowserOpen, setLocalBrowserOpen] = useState(false);
+  const [localBrowserLoading, setLocalBrowserLoading] = useState(false);
+  const [localBrowserPath, setLocalBrowserPath] = useState('');
+  const [localBrowserParent, setLocalBrowserParent] = useState('');
+  const [localBrowserEntries, setLocalBrowserEntries] = useState<LocalBrowseEntry[]>([]);
+  const [localBrowserNotice, setLocalBrowserNotice] = useState<string | null>(null);
   const [s3Files, setS3Files] = useState<string[]>([]);
   const [browsingS3, setBrowsingS3] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -69,20 +96,91 @@ export default function AddSourceModal({
     return cleaned.slice(0, 64);
   }
 
-  async function openFinder(pickMode: 'file' | 'folder' = 'file') {
-    setBrowsing(pickMode);
+  function normalizeFolderPath(rawFolder: string): string {
+    const forward = rawFolder.trim().replace(/\\/g, '/');
+    if (forward === '/') return '/';
+    return forward.replace(/\/+$/, '');
+  }
+
+  function applyPickedFolder(rawFolder: string, ext: FolderGlobExt = 'auto') {
+    const normalized = normalizeFolderPath(rawFolder);
+    const nextPath =
+      ext === 'auto'
+        ? normalized
+        : normalized === '/'
+          ? `/**/*.${ext}`
+          : `${normalized}/**/*.${ext}`;
+    setPickedFolder(normalized);
+    setFolderGlobExt(ext);
+    setPath(nextPath);
+    if (ext === 'auto') {
+      setFormat('auto');
+    } else {
+      setFormat(ext === 'parquet' ? 'parquet' : 'csv');
+    }
+    if (!name.trim()) {
+      const derived = deriveAliasFromPath(normalized);
+      if (derived) setName(derived);
+    }
+  }
+
+  function handleFolderGlobToggle(ext: FolderGlobExt) {
+    if (!pickedFolder) return;
+    applyPickedFolder(pickedFolder, ext);
+  }
+
+  async function browseLocalDirectory(targetPath = '') {
+    setLocalBrowserLoading(true);
     setError(null);
-    const res = await apiFetch<{ path?: string; cancelled?: boolean; error?: string }>(
-      '/local-files/pick',
-      {
-        method: 'POST',
-        body: JSON.stringify({ mode: pickMode }),
-      },
-    );
-    setBrowsing(null);
+    const res = await apiFetch<{
+      path?: string;
+      parent?: string;
+      entries?: LocalBrowseEntry[];
+      error?: string;
+    }>('/local-files/browse', {
+      method: 'POST',
+      body: JSON.stringify(targetPath ? { path: targetPath } : {}),
+    });
+    setLocalBrowserLoading(false);
+
+    if (!res.ok || res.data.error) {
+      setError(res.data.error ?? 'Could not open this folder.');
+      return;
+    }
+
+    setLocalBrowserOpen(true);
+    setLocalBrowserPath(res.data.path ?? targetPath);
+    setLocalBrowserParent(res.data.parent ?? '');
+    setLocalBrowserEntries(res.data.entries ?? []);
+  }
+
+  async function openPicker(pickMode: 'file' | 'folder') {
+    setPickingMode(pickMode);
+    setError(null);
+    setLocalBrowserNotice(null);
+
+    const res = await apiFetch<{
+      path?: string;
+      cancelled?: boolean;
+      mode?: 'file' | 'folder';
+      fallback?: string;
+      error?: string;
+    }>('/local-files/pick', {
+      method: 'POST',
+      body: JSON.stringify({ mode: pickMode }),
+    });
+    setPickingMode(null);
 
     if (!res.ok) {
-      setError(res.data.error ?? 'Could not open Finder.');
+      if (res.data.fallback === 'browse') {
+        setLocalBrowserNotice(
+          res.data.error ??
+            'Cannot open the system picker here. Select a file or folder below, or type a path.',
+        );
+        await browseLocalDirectory(localBrowserPath);
+        return;
+      }
+      setError(res.data.error ?? 'Could not open the system picker.');
       return;
     }
 
@@ -90,9 +188,13 @@ export default function AddSourceModal({
       return;
     }
 
+    setLocalBrowserOpen(false);
     if (pickMode === 'folder') {
-      setFormat('auto');
+      applyPickedFolder(res.data.path, 'auto');
+      return;
     }
+
+    setPickedFolder(null);
     handlePathChange(res.data.path);
     if (!name.trim()) {
       const derived = deriveAliasFromPath(res.data.path);
@@ -104,12 +206,16 @@ export default function AddSourceModal({
     setMode('local');
     setName('demo_sales');
     setFormat('csv');
+    setPickedFolder(null);
     setPath(demoPath);
     setError(null);
   }
 
   function handlePathChange(val: string) {
     setPath(val);
+    if (pickedFolder && !val.startsWith(pickedFolder)) {
+      setPickedFolder(null);
+    }
     const lower = val.trim().toLowerCase();
     if (lower.startsWith('s3://')) {
       setMode('s3');
@@ -213,6 +319,9 @@ export default function AddSourceModal({
     onCreated([res.data]);
     setName('');
     setPath('');
+    setPickedFolder(null);
+    setLocalBrowserOpen(false);
+    setLocalBrowserNotice(null);
     onClose();
   }
 
@@ -399,7 +508,7 @@ export default function AddSourceModal({
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  {mode === 's3' ? 'S3 URI (supports globs)' : 'Local File, Folder, or Glob Path'}
+                  {mode === 's3' ? 'S3 path (supports *)' : 'File or folder path'}
                 </label>
                 <div className="flex gap-2">
                   <input
@@ -410,33 +519,10 @@ export default function AddSourceModal({
                     placeholder={
                       mode === 's3'
                         ? 's3://my-bucket/events/2026/*.parquet'
-                        : '/Users/you/data/sales.parquet or /Users/you/tables/orders_delta'
+                        : '/path/to/data/sales.parquet or /path/to/tables/orders_delta'
                     }
-                    className="flex-1 rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-3 py-2 font-mono text-xs text-slate-900 dark:text-white focus:outline-none focus:border-cyan-400"
+                    className="flex-1 min-w-0 rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-3 py-2 font-mono text-xs text-slate-900 dark:text-white focus:outline-none focus:border-cyan-400"
                   />
-                  {mode === 'local' && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => void openFinder('file')}
-                        disabled={browsing !== null}
-                        className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 hover:bg-cyan-500/20 disabled:opacity-50 px-2.5 py-2 text-xs font-medium text-cyan-700 dark:text-cyan-300 transition cursor-pointer"
-                      >
-                        <FolderOpen className="h-3.5 w-3.5" />
-                        {browsing === 'file' ? 'Opening...' : 'Browse Finder'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void openFinder('folder')}
-                        disabled={browsing !== null}
-                        title="Pick a local Delta Lake, Apache Iceberg, or data directory"
-                        className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 disabled:opacity-50 px-2.5 py-2 text-xs font-medium text-amber-700 dark:text-amber-300 transition cursor-pointer"
-                      >
-                        <Folder className="h-3.5 w-3.5" />
-                        {browsing === 'folder' ? 'Opening...' : 'Pick Folder'}
-                      </button>
-                    </>
-                  )}
                   {mode === 's3' && (
                     <button
                       type="button"
@@ -445,10 +531,139 @@ export default function AddSourceModal({
                       className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 hover:bg-cyan-500/20 disabled:opacity-50 px-3 py-2 text-xs font-medium text-cyan-700 dark:text-cyan-300 transition cursor-pointer"
                     >
                       <Cloud className="h-3.5 w-3.5" />
-                      {browsingS3 ? 'Listing...' : 'Browse S3'}
+                      {browsingS3 ? 'Listing...' : 'List files'}
                     </button>
                   )}
                 </div>
+
+                {mode === 'local' && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void openPicker('file')}
+                      disabled={pickingMode !== null}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 hover:bg-cyan-500/20 disabled:opacity-50 px-2.5 py-1.5 text-xs font-medium text-cyan-700 dark:text-cyan-300 transition cursor-pointer"
+                    >
+                      <FileSpreadsheet className="h-3.5 w-3.5" />
+                      {pickingMode === 'file' ? 'Opening...' : 'Select file'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void openPicker('folder')}
+                      disabled={pickingMode !== null}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 hover:bg-cyan-500/20 disabled:opacity-50 px-2.5 py-1.5 text-xs font-medium text-cyan-700 dark:text-cyan-300 transition cursor-pointer"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      {pickingMode === 'folder' ? 'Opening...' : 'Select folder'}
+                    </button>
+                    {pickedFolder && (
+                      <div className="ml-auto inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-black/30 p-0.5 text-[11px]">
+                        <span className="px-1.5 text-slate-500 dark:text-slate-400">File type:</span>
+                        {(['auto', 'parquet', 'csv', 'tsv'] as const).map((ext) => (
+                          <button
+                            key={ext}
+                            type="button"
+                            onClick={() => handleFolderGlobToggle(ext)}
+                            className={`rounded-md px-2 py-0.5 font-mono uppercase transition cursor-pointer ${
+                              folderGlobExt === ext
+                                ? 'bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 font-semibold'
+                                : 'text-slate-600 dark:text-slate-400 hover:bg-white/10'
+                            }`}
+                          >
+                            {ext}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {mode === 'local' && localBrowserOpen && (
+                  <div className="mt-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-black/40 p-2.5 space-y-2">
+                    {localBrowserNotice && (
+                      <p className="text-[11px] text-amber-600 dark:text-amber-300">
+                        {localBrowserNotice}
+                      </p>
+                    )}
+                    <div className="flex items-center gap-1.5">
+                      {localBrowserParent && (
+                        <button
+                          type="button"
+                          onClick={() => void browseLocalDirectory(localBrowserParent)}
+                          disabled={localBrowserLoading}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-white/10 px-2 py-1 text-[11px] text-slate-700 dark:text-slate-200 hover:bg-white/10 cursor-pointer"
+                        >
+                          <ArrowUp className="h-3 w-3" />
+                          Up
+                        </button>
+                      )}
+                      <span
+                        title={localBrowserPath}
+                        className="flex-1 truncate font-mono text-[11px] text-slate-600 dark:text-slate-300"
+                      >
+                        {localBrowserPath || '/'}
+                      </span>
+                      {localBrowserPath && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            applyPickedFolder(localBrowserPath, folderGlobExt);
+                            setLocalBrowserOpen(false);
+                          }}
+                          className="shrink-0 rounded-md border border-cyan-500/35 bg-cyan-500/10 px-2 py-1 text-[11px] font-medium text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/20 cursor-pointer"
+                        >
+                          Use this folder
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setLocalBrowserOpen(false)}
+                        className="rounded-md p-1 text-slate-400 hover:bg-white/10 hover:text-slate-200 cursor-pointer"
+                        aria-label="Close folder list"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <div className="max-h-40 overflow-auto space-y-0.5">
+                      {localBrowserLoading ? (
+                        <p className="px-2 py-2 text-[11px] text-slate-500">Loading folder...</p>
+                      ) : localBrowserEntries.length === 0 ? (
+                        <p className="px-2 py-2 text-[11px] text-slate-500">
+                          No folders or data files (.parquet, .csv, .tsv, .csv.gz) found here.
+                        </p>
+                      ) : (
+                        localBrowserEntries.map((entry) => (
+                          <button
+                            key={entry.path}
+                            type="button"
+                            onClick={() => {
+                              if (entry.is_dir) {
+                                void browseLocalDirectory(entry.path);
+                              } else {
+                                setPickedFolder(null);
+                                handlePathChange(entry.path);
+                                if (!name.trim()) {
+                                  const d = deriveAliasFromPath(entry.path);
+                                  if (d) setName(d);
+                                }
+                                setLocalBrowserOpen(false);
+                              }
+                            }}
+                            className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left font-mono text-[11px] text-slate-700 dark:text-cyan-200 hover:bg-cyan-500/15 cursor-pointer"
+                          >
+                            {entry.is_dir ? (
+                              <Folder className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                            ) : (
+                              <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                            )}
+                            <span className="truncate">{entry.name}</span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 {mode === 's3' && s3Files.length > 0 && (
                   <div className="mt-2 max-h-36 overflow-auto rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-black/40 p-1.5 space-y-0.5">
                     {s3Files.map((f) => (

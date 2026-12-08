@@ -17,7 +17,7 @@ DuckLens is an open-source visual workbench powered by the native **DuckDB** eng
 
 ## Key Features
 
-- **Local, ZIP & S3 Data Sources:** Mount local Parquet/CSV files via native Finder picker, drag-and-drop `.zip` archives with auto-extraction, or browse and query `s3://` buckets (AWS, Cloudflare R2, MinIO) with AES-256 encrypted secrets.
+- **Local, ZIP & S3 Data Sources:** Mount local Parquet/CSV files or folders via native OS file/folder picker (macOS, Linux, Windows) with a headless directory browser fallback, drag-and-drop `.zip` archives with auto-extraction, or browse and query `s3://` buckets (AWS, Cloudflare R2, MinIO) with AES-256 encrypted secrets.
 - **Databricks Unity Catalog:** Attach remote Unity Catalog Delta tables using DuckDB's `unity_catalog` and `delta` extensions, browse schemas/tables, and join them with local or S3 datasets.
 - **SQL Workbench:** CodeMirror 6 editor with syntax highlighting, schema-aware column autocomplete, SQL formatting, Run Selection, instant query cancellation, and **CSV / JSON / Parquet** exports.
 - **Visual `SUMMARIZE` Profiling:** One-click column statistics, null-% bars, numeric quartile distribution spark-bars, and configurable scan sampling (`100%`, `25%`, `10%`, `1%`).

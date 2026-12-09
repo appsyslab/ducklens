@@ -7,19 +7,26 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
 
-	_ "github.com/duckdb/duckdb-go/v2"
+	duckdb "github.com/duckdb/duckdb-go/v2"
 	"go.laravel.com/tracing"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 
 	"github.com/appsyslab/ducklens/telemetry"
+)
+
+const (
+	defaultMaxRows = 1000
+	maxAllowedRows = 100000
 )
 
 var validIdentRe = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,63}$`)
@@ -362,8 +369,8 @@ func (e *Engine) executeSQLInternal(ctx context.Context, queryID, rawSQL string,
 	if cleaned == "" {
 		return nil, fmt.Errorf("SQL query is required")
 	}
-	if maxRows <= 0 || maxRows > 5000 {
-		maxRows = 1000
+	if maxRows <= 0 || maxRows > maxAllowedRows {
+		maxRows = defaultMaxRows
 	}
 
 	ctx, span := tracing.Start(ctx, "duckdb.query",
@@ -410,7 +417,7 @@ func (e *Engine) executeSQLInternal(ctx context.Context, queryID, rawSQL string,
 		}
 	}
 
-	resultRows := make([][]any, 0, min(maxRows, 100))
+	resultRows := make([][]any, 0, min(maxRows, 256))
 	truncated := false
 
 	scanDest := make([]any, len(cols))
@@ -1035,6 +1042,19 @@ func sanitizeSecretName(name string) string {
 	return b.String()
 }
 
+func formatMapKey(k any) string {
+	if k == nil {
+		return "null"
+	}
+	normalized := normalizeValue(k)
+	switch key := normalized.(type) {
+	case string:
+		return key
+	default:
+		return fmt.Sprintf("%v", key)
+	}
+}
+
 func normalizeValue(v any) any {
 	if v == nil {
 		return nil
@@ -1044,8 +1064,84 @@ func normalizeValue(v any) any {
 		return string(val)
 	case time.Time:
 		return val.Format(time.RFC3339)
-	default:
+	case float64:
+		if math.IsNaN(val) || math.IsInf(val, 0) {
+			return fmt.Sprintf("%v", val)
+		}
 		return val
+	case float32:
+		f64 := float64(val)
+		if math.IsNaN(f64) || math.IsInf(f64, 0) {
+			return fmt.Sprintf("%v", val)
+		}
+		return val
+	case duckdb.Map:
+		if val == nil {
+			return nil
+		}
+		out := make(map[string]any, len(val))
+		for k, item := range val {
+			out[formatMapKey(k)] = normalizeValue(item)
+		}
+		return out
+	case map[any]any:
+		if val == nil {
+			return nil
+		}
+		out := make(map[string]any, len(val))
+		for k, item := range val {
+			out[formatMapKey(k)] = normalizeValue(item)
+		}
+		return out
+	case map[string]any:
+		if val == nil {
+			return nil
+		}
+		out := make(map[string]any, len(val))
+		for k, item := range val {
+			out[k] = normalizeValue(item)
+		}
+		return out
+	case []any:
+		if val == nil {
+			return nil
+		}
+		out := make([]any, len(val))
+		for i, item := range val {
+			out[i] = normalizeValue(item)
+		}
+		return out
+	default:
+		rv := reflect.ValueOf(v)
+		switch rv.Kind() {
+		case reflect.Map:
+			if rv.IsNil() {
+				return nil
+			}
+			out := make(map[string]any, rv.Len())
+			iter := rv.MapRange()
+			for iter.Next() {
+				out[formatMapKey(iter.Key().Interface())] = normalizeValue(iter.Value().Interface())
+			}
+			return out
+		case reflect.Slice:
+			if rv.IsNil() {
+				return nil
+			}
+			out := make([]any, rv.Len())
+			for i := 0; i < rv.Len(); i++ {
+				out[i] = normalizeValue(rv.Index(i).Interface())
+			}
+			return out
+		case reflect.Array:
+			out := make([]any, rv.Len())
+			for i := 0; i < rv.Len(); i++ {
+				out[i] = normalizeValue(rv.Index(i).Interface())
+			}
+			return out
+		default:
+			return val
+		}
 	}
 }
 

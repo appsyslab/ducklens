@@ -29,19 +29,19 @@
 ## Near-Term — `v0.3.0` (Query Profiler & Power Explorer)
 *Focus: Make DuckLens the fastest visual debugger for DuckDB queries and complex schemas.*
 
-- [ ] **Visual Query Execution Profiler (`EXPLAIN ANALYZE`):**
+- [x] **Visual Query Execution Profiler (`EXPLAIN ANALYZE`):**
   - "Run & Profile" toggle capturing DuckDB JSON profiling output.
   - Interactive physical operator DAG (`PARQUET_SCAN`, `HASH_JOIN`, `HASH_GROUP_BY`, etc.) color-coded by wall time and cardinality.
-  - Bottleneck summary table (top operators, bytes scanned, row-group pruning stats) + side-by-side run comparison.
+  - Bottleneck summary table (top operators, self/wall time, cardinality) and operator detail inspector.
 - [ ] **Virtualized Data Grid & Nested Cell Inspector:**
   - True row/column virtualization for 100k+ row result sets at 60 FPS.
   - Slide-over inspector drawer for `STRUCT`, `LIST`, `MAP`, and formatted `JSON` cells.
   - Push-down column sorting, quick filter bar, and copy-as-Markdown / copy-as-SQL-IN-list.
-- [ ] **Multi-Tab SQL Scratchpads:**
+- [x] **Multi-Tab SQL Scratchpads:**
   - Open multiple SQL tabs simultaneously within a workspace with local autosave.
-- [ ] **Enhanced `SUMMARIZE` Visuals:**
-  - Inline mini-histograms for numeric/timestamp columns and top-K frequency bars for categorical columns.
-  - Automatic data-quality callouts (100% null, constant value, high-cardinality key detection).
+- [x] **Enhanced `SUMMARIZE` Visuals:**
+  - Inline mini-histograms for numeric columns and top-K frequency bars for categorical columns.
+  - Automatic data-quality callouts (100% null, high null %, constant value, high-cardinality key, and skew/outlier detection).
 
 ---
 

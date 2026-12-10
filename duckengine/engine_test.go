@@ -298,3 +298,165 @@ func TestExecuteSQLMaxRowsLimitAndTruncation(t *testing.T) {
 		})
 	}
 }
+
+func TestParseDuckDBProfileJSONAndPercentages(t *testing.T) {
+	sampleJSON := `{
+		"query_name": "SELECT region, SUM(amount) FROM sales GROUP BY region",
+		"latency": 0.100,
+		"rows_returned": 2,
+		"children": [
+			{
+				"operator_name": "HASH_GROUP_BY",
+				"operator_type": "HASH_GROUP_BY",
+				"operator_timing": 0.060,
+				"operator_cardinality": 2,
+				"extra_info": {
+					"Groups": "#0",
+					"Aggregates": "sum(#1)"
+				},
+				"children": [
+					{
+						"operator_name": "SEQ_SCAN",
+						"operator_type": "TABLE_SCAN",
+						"operator_timing": 0.040,
+						"operator_cardinality": 1000,
+						"operator_rows_scanned": 1000,
+						"extra_info": {
+							"Table": "sales",
+							"Filters": "amount > 0"
+						},
+						"children": []
+					}
+				]
+			}
+		]
+	}`
+
+	prof, err := ParseDuckDBProfileJSON([]byte(sampleJSON))
+	if err != nil {
+		t.Fatalf("ParseDuckDBProfileJSON failed: %v", err)
+	}
+	if prof.OperatorCount != 2 {
+		t.Fatalf("OperatorCount = %d, want 2", prof.OperatorCount)
+	}
+	if prof.TotalTimeMs != 100 {
+		t.Fatalf("TotalTimeMs = %v, want 100", prof.TotalTimeMs)
+	}
+	if prof.Root == nil || prof.Root.OperatorName != "HASH_GROUP_BY" {
+		t.Fatalf("unexpected root node: %+v", prof.Root)
+	}
+	if prof.Root.SelfTimeMs != 60 || prof.Root.WallTimeMs != 100 || prof.Root.PctOfTotal != 60 {
+		t.Fatalf("unexpected root timings: self=%v wall=%v pct=%v", prof.Root.SelfTimeMs, prof.Root.WallTimeMs, prof.Root.PctOfTotal)
+	}
+	if len(prof.Root.Children) != 1 || prof.Root.Children[0].SelfTimeMs != 40 || prof.Root.Children[0].PctOfTotal != 40 {
+		t.Fatalf("unexpected child timings: %+v", prof.Root.Children)
+	}
+	if len(prof.Bottlenecks) != 2 || prof.Bottlenecks[0].OperatorName != "HASH_GROUP_BY" || prof.Bottlenecks[1].OperatorName != "SEQ_SCAN" {
+		t.Fatalf("unexpected bottlenecks ordering: %+v", prof.Bottlenecks)
+	}
+	if !strings.Contains(prof.Bottlenecks[1].ExtraSummary, "Table: sales") {
+		t.Fatalf("expected ExtraSummary to contain Table: sales, got %q", prof.Bottlenecks[1].ExtraSummary)
+	}
+}
+
+func TestExecuteSQLWithOptionsProfileAndDDLFallback(t *testing.T) {
+	eng := New(15 * time.Second)
+	ctx := context.Background()
+
+	// 1. Profile disabled: Profile must be nil.
+	noProf, err := eng.ExecuteSQLWithOptions(ctx, `SELECT i, i * 2 AS doubled FROM range(50) t(i)`, SessionContext{}, ExecuteSQLOptions{
+		MaxRows: 100,
+		Profile: false,
+	})
+	if err != nil {
+		t.Fatalf("ExecuteSQLWithOptions(profile=false) failed: %v", err)
+	}
+	if noProf.Profile != nil {
+		t.Fatalf("expected nil profile when Profile=false, got %+v", noProf.Profile)
+	}
+
+	// 2. Profile enabled on an analytical query: returns rows AND parsed profile DAG.
+	withProf, err := eng.ExecuteSQLWithOptions(
+		ctx,
+		`SELECT (i % 5) AS grp, COUNT(*) AS cnt, SUM(i) AS total FROM range(500) t(i) GROUP BY grp ORDER BY grp`,
+		SessionContext{},
+		ExecuteSQLOptions{MaxRows: 100, Profile: true},
+	)
+	if err != nil {
+		t.Fatalf("ExecuteSQLWithOptions(profile=true) failed: %v", err)
+	}
+	if withProf.RowCount != 5 {
+		t.Fatalf("RowCount = %d, want 5", withProf.RowCount)
+	}
+	if withProf.Profile == nil {
+		t.Fatalf("expected non-nil QueryProfile when Profile=true")
+	}
+	if withProf.Profile.Root == nil || withProf.Profile.OperatorCount == 0 || len(withProf.Profile.Bottlenecks) == 0 {
+		t.Fatalf("expected populated profile DAG and bottlenecks, got %+v", withProf.Profile)
+	}
+
+	// 3. DDL / pragma statement with Profile=true must succeed gracefully.
+	ddlRes, err := eng.ExecuteSQLWithOptions(
+		ctx,
+		`CREATE TEMP TABLE _prof_ddl_check (id INT, label VARCHAR)`,
+		SessionContext{},
+		ExecuteSQLOptions{MaxRows: 10, Profile: true},
+	)
+	if err != nil {
+		t.Fatalf("DDL with Profile=true should not fail: %v", err)
+	}
+	if ddlRes == nil {
+		t.Fatalf("expected non-nil QueryResult for DDL")
+	}
+}
+
+func TestSummarizeSQLEnrichedHistogramAndTopValues(t *testing.T) {
+	eng := New(15 * time.Second)
+	ctx := context.Background()
+
+	query := `
+		SELECT
+			i::INTEGER AS score,
+			CASE WHEN i % 3 = 0 THEN 'alpha' WHEN i % 3 = 1 THEN 'beta' ELSE 'gamma' END AS category,
+			{'k': i} AS nested_obj
+		FROM range(60) t(i)
+	`
+
+	sum, err := eng.SummarizeSQL(ctx, query, SessionContext{}, 100)
+	if err != nil {
+		t.Fatalf("SummarizeSQL failed: %v", err)
+	}
+	if len(sum.Columns) != 3 {
+		t.Fatalf("expected 3 summary columns, got %d", len(sum.Columns))
+	}
+
+	byName := make(map[string]SummaryColumn, len(sum.Columns))
+	for _, c := range sum.Columns {
+		byName[c.ColumnName] = c
+	}
+
+	scoreCol := byName["score"]
+	if len(scoreCol.Histogram) != summarizeHistogramBins {
+		t.Fatalf("expected %d histogram bins for numeric column score, got %d", summarizeHistogramBins, len(scoreCol.Histogram))
+	}
+	var binSum int64
+	for _, b := range scoreCol.Histogram {
+		binSum += b.Count
+	}
+	if binSum != 60 {
+		t.Fatalf("expected histogram bin counts to sum to 60, got %d", binSum)
+	}
+
+	catCol := byName["category"]
+	if len(catCol.TopValues) != 3 {
+		t.Fatalf("expected 3 top_values for category, got %d (%+v)", len(catCol.TopValues), catCol.TopValues)
+	}
+	if catCol.TopValues[0].Count != 20 {
+		t.Fatalf("expected top category count 20, got %d", catCol.TopValues[0].Count)
+	}
+
+	nestedCol := byName["nested_obj"]
+	if len(nestedCol.Histogram) != 0 || len(nestedCol.TopValues) != 0 {
+		t.Fatalf("expected nested column to skip histogram/top_values, got hist=%d top=%d", len(nestedCol.Histogram), len(nestedCol.TopValues))
+	}
+}

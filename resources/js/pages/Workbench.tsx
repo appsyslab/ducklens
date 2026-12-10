@@ -14,6 +14,7 @@ import {
   FileSpreadsheet,
   FolderKanban,
   FolderOpen,
+  Gauge,
   HardDrive,
   History,
   Layers,
@@ -34,12 +35,18 @@ import {
   Trash2,
   Wand2,
 } from 'lucide-react';
-import { Suspense, lazy, useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import AddSourceModal from '../components/AddSourceModal';
 import ChartView from '../components/ChartView';
 import DashboardView from '../components/DashboardView';
 import DataGrid from '../components/DataGrid';
+import QueryProfilerView from '../components/QueryProfilerView';
 import S3ProfilesModal from '../components/S3ProfilesModal';
+import SqlTabBar, {
+  createDefaultSqlTab,
+  loadWorkspaceSqlTabs,
+  saveWorkspaceSqlTabs,
+} from '../components/SqlTabBar';
 import SummarizeView from '../components/SummarizeView';
 import UCConnectionsModal from '../components/UCConnectionsModal';
 import WorkspacesModal from '../components/WorkspacesModal';
@@ -56,6 +63,7 @@ import type {
   QueryResult,
   S3Profile,
   SavedQuery,
+  SqlTab,
   StorageStats,
   SummaryResult,
   UCConnection,
@@ -66,7 +74,7 @@ import type {
   Workspace,
 } from '../types';
 
-type OutputTab = 'results' | 'sample' | 'summarize' | 'visualizations' | 'notebooks' | 'dashboard';
+type OutputTab = 'results' | 'profile' | 'sample' | 'summarize' | 'visualizations' | 'notebooks' | 'dashboard';
 
 const ROW_LIMIT_PRESETS = [1000, 10000, 50000, 100000] as const;
 
@@ -107,6 +115,68 @@ export default function Workbench({
   const [resettingStorage, setResettingStorage] = useState(false);
   const [storageNotice, setStorageNotice] = useState<string | null>(null);
 
+  // Multi-tab SQL scratchpads persisted per workspace in localStorage
+  const initialTabState = useRef<{ tabs: SqlTab[]; activeTabId: string } | null>(null);
+  if (initialTabState.current === null) {
+    initialTabState.current = loadWorkspaceSqlTabs(activeWorkspace.id);
+  }
+  const [sqlTabs, setSqlTabs] = useState<SqlTab[]>(initialTabState.current.tabs);
+  const [activeSqlTabId, setActiveSqlTabId] = useState<string>(initialTabState.current.activeTabId);
+  const [tabResults, setTabResults] = useState<Record<string, QueryResult | null>>({});
+  const hydratedWorkspaceRef = useRef<number>(activeWorkspace.id);
+
+  const activeSqlTab = sqlTabs.find((t) => t.id === activeSqlTabId) ?? sqlTabs[0];
+  const sql = activeSqlTab?.sql ?? '';
+  const queryResult = tabResults[activeSqlTabId] ?? null;
+
+  function setSql(nextSql: string) {
+    setSqlTabs((prev) =>
+      prev.map((tab) =>
+        tab.id === activeSqlTabId ? { ...tab, sql: nextSql, updatedAt: Date.now() } : tab,
+      ),
+    );
+  }
+
+  function setQueryResult(next: QueryResult | null, targetTabId = activeSqlTabId) {
+    setTabResults((prev) => ({ ...prev, [targetTabId]: next }));
+  }
+
+  function createSqlTab() {
+    const nextNum = sqlTabs.length + 1;
+    const nextTab = createDefaultSqlTab(nextNum);
+    setSqlTabs((prev) => [...prev, nextTab]);
+    setActiveSqlTabId(nextTab.id);
+    setSelectedSQL('');
+  }
+
+  function selectSqlTab(tabId: string) {
+    setActiveSqlTabId(tabId);
+    setSelectedSQL('');
+  }
+
+  function renameSqlTab(tabId: string, title: string) {
+    setSqlTabs((prev) =>
+      prev.map((tab) => (tab.id === tabId ? { ...tab, title, updatedAt: Date.now() } : tab)),
+    );
+  }
+
+  function closeSqlTab(tabId: string) {
+    if (sqlTabs.length <= 1) return;
+    const idx = sqlTabs.findIndex((t) => t.id === tabId);
+    const remaining = sqlTabs.filter((t) => t.id !== tabId);
+    setSqlTabs(remaining);
+    setTabResults((prev) => {
+      const copy = { ...prev };
+      delete copy[tabId];
+      return copy;
+    });
+    if (activeSqlTabId === tabId) {
+      const fallback = remaining[Math.max(0, idx - 1)] ?? remaining[0];
+      setActiveSqlTabId(fallback.id);
+      setSelectedSQL('');
+    }
+  }
+
   // Sync local state when switching workspaces via Inertia navigation
   useEffect(() => {
     setWorkspaces(initialWorkspaces ?? []);
@@ -118,14 +188,27 @@ export default function Workbench({
     setHistory(initialHistory ?? []);
     setStorageStats(initialStorageStats);
     setStorageNotice(null);
-    setSql('');
-    setQueryResult(null);
+    const loaded = loadWorkspaceSqlTabs(activeWorkspace.id);
+    hydratedWorkspaceRef.current = activeWorkspace.id;
+    setSqlTabs(loaded.tabs);
+    setActiveSqlTabId(loaded.activeTabId);
+    setTabResults({});
+    setSelectedSQL('');
     setSampleResult(null);
     setSummaryResult(null);
     setActiveSavedViz(null);
     setSampleTarget(null);
     setErrorMsg(null);
   }, [activeWorkspace.id]);
+
+  // Debounced autosave of SQL tabs for the active workspace
+  useEffect(() => {
+    if (hydratedWorkspaceRef.current !== activeWorkspace.id) return;
+    const timer = window.setTimeout(() => {
+      saveWorkspaceSqlTabs(activeWorkspace.id, sqlTabs, activeSqlTabId);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [activeWorkspace.id, sqlTabs, activeSqlTabId]);
 
   // UC explorer state per connection id
   const [expandedUC, setExpandedUC] = useState<Record<number, boolean>>({});
@@ -136,14 +219,13 @@ export default function Workbench({
   const [summaryTarget, setSummaryTarget] = useState<ActiveTarget>({ kind: 'sql' });
   const [activeSavedViz, setActiveSavedViz] = useState<Visualization | null>(null);
 
-  const [sql, setSql] = useState('');
   const [selectedSQL, setSelectedSQL] = useState('');
   const [schemaMap, setSchemaMap] = useState<Record<string, string[]>>({});
   const [activeQueryID, setActiveQueryID] = useState<string | null>(null);
+  const [profileEnabled, setProfileEnabled] = useState(false);
 
   const [activeTab, setActiveTab] = useState<OutputTab>('results');
   const [maxRows, setMaxRows] = useState<number>(1000);
-  const [queryResult, setQueryResult] = useState<QueryResult | null>(null);
   const [sampleResult, setSampleResult] = useState<QueryResult | null>(null);
   const [sampleOffset, setSampleOffset] = useState(0);
   const [summaryResult, setSummaryResult] = useState<SummaryResult | null>(null);
@@ -206,14 +288,23 @@ export default function Workbench({
     }
   }
 
-  async function runSQL(sqlToRun = sql) {
+  async function runSQL(
+    sqlToRun = sql,
+    options?: { forceProfile?: boolean; focusProfile?: boolean },
+  ) {
     if (!sqlToRun.trim()) return;
+    const targetTabId = activeSqlTabId;
+    const shouldProfile = options?.forceProfile ?? profileEnabled;
     const qid = `q_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     setActiveQueryID(qid);
     setRunningSQL(true);
     setErrorMsg(null);
     setActiveSavedViz(null);
-    setActiveTab('results');
+    if (options?.focusProfile) {
+      setActiveTab('profile');
+    } else if (!(activeTab === 'profile' && shouldProfile)) {
+      setActiveTab('results');
+    }
 
     const res = await apiFetch<{
       result?: QueryResult;
@@ -226,6 +317,7 @@ export default function Workbench({
         query_id: qid,
         sql: sqlToRun,
         max_rows: maxRows,
+        profile: shouldProfile,
       }),
     });
 
@@ -241,7 +333,7 @@ export default function Workbench({
       return;
     }
 
-    setQueryResult(res.data.result);
+    setQueryResult(res.data.result, targetTabId);
     if (storageStats?.mode === 'local') {
       void refreshStorageStats();
     }
@@ -1334,7 +1426,28 @@ export default function Workbench({
                     className="inline-flex items-center gap-1.5 rounded-xl neon-cyan-btn disabled:opacity-50 px-3.5 py-1.5 text-xs font-semibold text-slate-950 transition cursor-pointer"
                   >
                     <Play className="h-3.5 w-3.5 fill-current" />
-                    {runningSQL ? 'Executing...' : selectedSQL ? 'Run Selection' : 'Run SQL'}
+                    {runningSQL
+                      ? 'Executing...'
+                      : selectedSQL
+                        ? 'Run Selection'
+                        : profileEnabled
+                          ? 'Run & Profile'
+                          : 'Run SQL'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setProfileEnabled((prev) => !prev)}
+                    aria-pressed={profileEnabled}
+                    title="Turn on DuckDB query profiling when you run SQL"
+                    className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                      profileEnabled
+                        ? 'border-violet-500/50 bg-violet-500/20 text-violet-700 dark:text-violet-200'
+                        : 'border-slate-200 dark:border-white/10 bg-white/60 dark:bg-white/[0.04] text-slate-600 dark:text-slate-300 hover:border-violet-400'
+                    }`}
+                  >
+                    <Gauge className="h-3.5 w-3.5" />
+                    Profile
                   </button>
 
                   {runningSQL && (
@@ -1459,6 +1572,15 @@ export default function Workbench({
                 </div>
               </div>
 
+              <SqlTabBar
+                tabs={sqlTabs}
+                activeTabId={activeSqlTabId}
+                onSelect={selectSqlTab}
+                onCreate={createSqlTab}
+                onRename={renameSqlTab}
+                onClose={closeSqlTab}
+              />
+
               <div className="flex-1 min-h-0">
                 <Suspense
                   fallback={
@@ -1468,6 +1590,7 @@ export default function Workbench({
                   }
                 >
                   <SqlEditor
+                    key={`${activeWorkspace.id}:${activeSqlTabId}`}
                     value={sql}
                     onChange={setSql}
                     onRun={(q) => void runSQL(q)}
@@ -1506,6 +1629,24 @@ export default function Workbench({
                       <span className="rounded-md bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] text-cyan-700 dark:text-cyan-300">
                         {queryResult.row_count.toLocaleString()}
                         {queryResult.truncated ? '+' : ''}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('profile')}
+                    className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition cursor-pointer ${
+                      activeTab === 'profile'
+                        ? 'border-cyan-400 text-slate-900 dark:text-white'
+                        : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    <Gauge className="h-3.5 w-3.5 text-violet-500 dark:text-violet-400" />
+                    Query Profile
+                    {queryResult?.profile && (
+                      <span className="rounded-md bg-violet-500/15 px-1.5 py-0.5 font-mono text-[10px] text-violet-700 dark:text-violet-300">
+                        {queryResult.profile.operator_count} ops
                       </span>
                     )}
                   </button>
@@ -1635,6 +1776,17 @@ export default function Workbench({
                     columns={queryResult?.columns ?? []}
                     rows={queryResult?.rows ?? []}
                     emptyMessage="Run a SQL query (⌘/Ctrl + Enter) to see results here."
+                  />
+                )}
+
+                {activeTab === 'profile' && (
+                  <QueryProfilerView
+                    profile={queryResult?.profile ?? null}
+                    loading={runningSQL}
+                    canRunProfile={!!sql.trim()}
+                    onRunProfile={() =>
+                      void runSQL(selectedSQL || sql, { forceProfile: true, focusProfile: true })
+                    }
                   />
                 )}
 

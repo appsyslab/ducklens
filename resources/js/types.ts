@@ -3,6 +3,14 @@
 export * from './types.generated';
 import type { QueryResult } from './types.generated';
 
+// Client-side SQL scratchpad tab persisted per workspace in localStorage.
+export interface SqlTab {
+  id: string;
+  title: string;
+  sql: string;
+  updatedAt: number;
+}
+
 // Client-side cell representation serialized into Notebook.cells_json.
 export interface NotebookCell {
   id: string;

@@ -68,6 +68,8 @@ import type {
 
 type OutputTab = 'results' | 'sample' | 'summarize' | 'visualizations' | 'notebooks' | 'dashboard';
 
+const ROW_LIMIT_PRESETS = [1000, 10000, 50000, 100000] as const;
+
 type ActiveTarget =
   | { kind: 'source'; source: DataSource }
   | { kind: 'uc'; conn: UCConnection; schema: string; table: string }
@@ -140,6 +142,7 @@ export default function Workbench({
   const [activeQueryID, setActiveQueryID] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<OutputTab>('results');
+  const [maxRows, setMaxRows] = useState<number>(1000);
   const [queryResult, setQueryResult] = useState<QueryResult | null>(null);
   const [sampleResult, setSampleResult] = useState<QueryResult | null>(null);
   const [sampleOffset, setSampleOffset] = useState(0);
@@ -222,7 +225,7 @@ export default function Workbench({
         workspace_id: activeWorkspace.id,
         query_id: qid,
         sql: sqlToRun,
-        max_rows: 1000,
+        max_rows: maxRows,
       }),
     });
 
@@ -1407,6 +1410,25 @@ export default function Workbench({
                 </div>
 
                 <div className="flex items-center gap-1.5">
+                  <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-white/60 dark:bg-white/[0.04] px-2 py-1 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                    <span className="text-slate-400 dark:text-slate-400">Limit</span>
+                    <select
+                      value={maxRows}
+                      onChange={(e) => setMaxRows(Number(e.target.value))}
+                      aria-label="Row limit"
+                      className="bg-transparent font-mono text-[11px] font-semibold text-slate-800 dark:text-cyan-300 focus:outline-none cursor-pointer"
+                    >
+                      {ROW_LIMIT_PRESETS.map((preset) => (
+                        <option
+                          key={preset}
+                          value={preset}
+                          className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                        >
+                          {preset.toLocaleString()}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                   <button
                     type="button"
                     onClick={() => void exportQuery('csv')}
@@ -1482,7 +1504,7 @@ export default function Workbench({
                     SQL Results
                     {queryResult && (
                       <span className="rounded-md bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] text-cyan-700 dark:text-cyan-300">
-                        {queryResult.row_count}
+                        {queryResult.row_count.toLocaleString()}
                         {queryResult.truncated ? '+' : ''}
                       </span>
                     )}
@@ -1576,7 +1598,9 @@ export default function Workbench({
                 {activeTab === 'results' && queryResult && (
                   <span className="font-mono text-[11px] text-cyan-600 dark:text-cyan-300">
                     {queryResult.duration_ms}ms
-                    {queryResult.truncated ? ' · Capped at 1,000 rows' : ''}
+                    {queryResult.truncated
+                      ? ` · Capped at ${queryResult.row_count.toLocaleString()} rows`
+                      : ''}
                   </span>
                 )}
 

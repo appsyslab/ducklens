@@ -149,3 +149,152 @@ func TestExecuteSQLDeltaLocalTable(t *testing.T) {
 		t.Fatalf("expected 2 rows from delta table, got %d", res.RowCount)
 	}
 }
+
+func TestExecuteSQLNestedTypesJSONSerialization(t *testing.T) {
+	eng := New(15 * time.Second)
+	ctx := context.Background()
+
+	query := `
+		SELECT
+			{'id': 42, 'name': 'duck', 'created_at': TIMESTAMP '2026-01-15 10:30:00', 'meta': MAP {'env': 'prod', 'tier': '1'}} AS struct_col,
+			[1, 2, 3] AS list_col,
+			MAP {1: 'one', 2: 'two'} AS int_map_col,
+			MAP {'a': [10, 20], 'b': [30]} AS nested_map_col,
+			'{"hello":"world","nums":[1,2]}'::JSON AS json_col,
+			NULL::STRUCT(x INT) AS null_struct
+	`
+
+	res, err := eng.ExecuteSQL(ctx, query, SessionContext{}, 10)
+	if err != nil {
+		t.Fatalf("ExecuteSQL with nested types failed: %v", err)
+	}
+	if res.RowCount != 1 {
+		t.Fatalf("expected 1 row, got %d", res.RowCount)
+	}
+	if len(res.Columns) != 6 {
+		t.Fatalf("expected 6 columns, got %d", len(res.Columns))
+	}
+
+	raw, err := json.Marshal(res)
+	if err != nil {
+		t.Fatalf("json.Marshal(QueryResult) failed for nested types: %v", err)
+	}
+
+	var decoded struct {
+		Columns  []ColumnInfo `json:"columns"`
+		Rows     [][]any      `json:"rows"`
+		RowCount int          `json:"row_count"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("json.Unmarshal failed: %v", err)
+	}
+	if decoded.RowCount != 1 || len(decoded.Rows) != 1 {
+		t.Fatalf("unexpected decoded row count: %d", decoded.RowCount)
+	}
+
+	row := decoded.Rows[0]
+
+	structVal, ok := row[0].(map[string]any)
+	if !ok {
+		t.Fatalf("expected struct_col to decode as object, got %T (%v)", row[0], row[0])
+	}
+	if structVal["name"] != "duck" {
+		t.Fatalf("expected struct_col.name='duck', got %v", structVal["name"])
+	}
+	if _, ok := structVal["meta"].(map[string]any); !ok {
+		t.Fatalf("expected struct_col.meta to decode as object, got %T", structVal["meta"])
+	}
+
+	listVal, ok := row[1].([]any)
+	if !ok || len(listVal) != 3 {
+		t.Fatalf("expected list_col to decode as 3-element array, got %T (%v)", row[1], row[1])
+	}
+
+	intMapVal, ok := row[2].(map[string]any)
+	if !ok {
+		t.Fatalf("expected int_map_col to decode as object with string keys, got %T (%v)", row[2], row[2])
+	}
+	if intMapVal["1"] != "one" || intMapVal["2"] != "two" {
+		t.Fatalf("unexpected int_map_col contents: %v", intMapVal)
+	}
+
+	nestedMapVal, ok := row[3].(map[string]any)
+	if !ok {
+		t.Fatalf("expected nested_map_col to decode as object, got %T (%v)", row[3], row[3])
+	}
+	if aList, ok := nestedMapVal["a"].([]any); !ok || len(aList) != 2 {
+		t.Fatalf("expected nested_map_col['a'] to be 2-element array, got %T (%v)", nestedMapVal["a"], nestedMapVal["a"])
+	}
+
+	if row[4] == nil {
+		t.Fatalf("expected json_col to be non-nil")
+	}
+
+	if row[5] != nil {
+		t.Fatalf("expected null_struct to be nil, got %v", row[5])
+	}
+}
+
+func TestExecuteSQLMaxRowsLimitAndTruncation(t *testing.T) {
+	eng := New(30 * time.Second)
+	ctx := context.Background()
+
+	cases := []struct {
+		name          string
+		query         string
+		maxRows       int
+		wantCount     int
+		wantTruncated bool
+	}{
+		{
+			name:          "default_when_zero",
+			query:         `SELECT i FROM range(1200) t(i)`,
+			maxRows:       0,
+			wantCount:     1000,
+			wantTruncated: true,
+		},
+		{
+			name:          "default_when_above_100k",
+			query:         `SELECT i FROM range(1200) t(i)`,
+			maxRows:       100001,
+			wantCount:     1000,
+			wantTruncated: true,
+		},
+		{
+			name:          "exact_without_truncation",
+			query:         `SELECT i FROM range(25) t(i)`,
+			maxRows:       25,
+			wantCount:     25,
+			wantTruncated: false,
+		},
+		{
+			name:          "ten_thousand_truncated",
+			query:         `SELECT i FROM range(10050) t(i)`,
+			maxRows:       10000,
+			wantCount:     10000,
+			wantTruncated: true,
+		},
+		{
+			name:          "hundred_thousand_truncated",
+			query:         `SELECT i FROM range(100005) t(i)`,
+			maxRows:       100000,
+			wantCount:     100000,
+			wantTruncated: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := eng.ExecuteSQL(ctx, tc.query, SessionContext{}, tc.maxRows)
+			if err != nil {
+				t.Fatalf("ExecuteSQL failed: %v", err)
+			}
+			if res.RowCount != tc.wantCount {
+				t.Fatalf("RowCount = %d, want %d", res.RowCount, tc.wantCount)
+			}
+			if res.Truncated != tc.wantTruncated {
+				t.Fatalf("Truncated = %v, want %v", res.Truncated, tc.wantTruncated)
+			}
+		})
+	}
+}

@@ -601,7 +601,7 @@ export default function NotebookView({
               )}
 
               {cell.result && (
-                <div className="border-t border-slate-200 dark:border-white/10 max-h-64 overflow-auto">
+                <div className="border-t border-slate-200 dark:border-white/10 h-64">
                   <DataGrid columns={cell.result.columns} rows={cell.result.rows} />
                 </div>
               )}

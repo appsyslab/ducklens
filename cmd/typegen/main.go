@@ -34,6 +34,8 @@ var registry = []namedType{
 	{"QueryHistoryItem", reflect.TypeOf(models.QueryHistory{})},
 	{"UCTableInfo", reflect.TypeOf(duckengine.UCTableInfo{})},
 	{"ColumnInfo", reflect.TypeOf(duckengine.ColumnInfo{})},
+	{"WorkspaceTableInfo", reflect.TypeOf(duckengine.WorkspaceTableInfo{})},
+	{"QueryParam", reflect.TypeOf(duckengine.QueryParam{})},
 	{"ProfileNode", reflect.TypeOf(duckengine.ProfileNode{})},
 	{"ProfileBottleneck", reflect.TypeOf(duckengine.ProfileBottleneck{})},
 	{"QueryProfile", reflect.TypeOf(duckengine.QueryProfile{})},
@@ -62,6 +64,8 @@ var unionOverrides = map[string]string{
 	"S3Profile.url_style":      "'vhost' | 'path'",
 	"QueryHistoryItem.status":  "'ok' | 'error'",
 	"StorageStats.mode":        "'local' | 'memory' | (string & {})",
+	"WorkspaceTableInfo.type":  "'TABLE' | 'VIEW'",
+	"QueryParam.type":          "'string' | 'number' | 'boolean' | 'date' | 'identifier'",
 }
 
 func main() {

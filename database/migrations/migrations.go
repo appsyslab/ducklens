@@ -16,4 +16,5 @@ var All = []db.Migration{
 	{Name: "2026_12_04_000001_create_uc_connections_table", Run: createUCConnectionsTable},
 	{Name: "2026_12_04_000002_create_workspaces_and_assets_tables", Run: createWorkspacesAndAssetsTables},
 	{Name: "2026_12_04_000003_create_notebooks_table", Run: createNotebooksTable},
+	{Name: "2026_12_10_000001_add_params_to_saved_queries_and_visualizations", Run: addParamsToSavedQueriesAndVisualizations},
 }

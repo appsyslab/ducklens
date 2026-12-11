@@ -9,6 +9,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Cloud,
+  Code2,
   Cpu,
   Download,
   FileSpreadsheet,
@@ -42,6 +43,7 @@ import DashboardView from '../components/DashboardView';
 import DataGrid from '../components/DataGrid';
 import QueryProfilerView from '../components/QueryProfilerView';
 import S3ProfilesModal from '../components/S3ProfilesModal';
+import SqlParamsBar from '../components/SqlParamsBar';
 import SqlTabBar, {
   createDefaultSqlTab,
   loadWorkspaceSqlTabs,
@@ -49,9 +51,16 @@ import SqlTabBar, {
 } from '../components/SqlTabBar';
 import SummarizeView from '../components/SummarizeView';
 import UCConnectionsModal from '../components/UCConnectionsModal';
+import WorkspaceTableCatalog from '../components/WorkspaceTableCatalog';
 import WorkspacesModal from '../components/WorkspacesModal';
 import { apiFetch, getXsrfToken } from '../lib/csrf';
 import { formatDuckSQL } from '../lib/formatSql';
+import {
+  BUILTIN_SQL_SNIPPETS,
+  isDdlStatement,
+  parseStoredParams,
+  syncParamsWithSql,
+} from '../lib/sqlParams';
 
 const SqlEditor = lazy(() => import('../components/SqlEditor'));
 const NotebookView = lazy(() => import('../components/NotebookView'));
@@ -60,6 +69,7 @@ import type {
   DataSource,
   Notebook,
   QueryHistoryItem,
+  QueryParam,
   QueryResult,
   S3Profile,
   SavedQuery,
@@ -72,6 +82,7 @@ import type {
   Visualization,
   WorkbenchPageProps,
   Workspace,
+  WorkspaceTableInfo,
 } from '../types';
 
 type OutputTab = 'results' | 'profile' | 'sample' | 'summarize' | 'visualizations' | 'notebooks' | 'dashboard';
@@ -80,6 +91,7 @@ const ROW_LIMIT_PRESETS = [1000, 10000, 50000, 100000] as const;
 
 type ActiveTarget =
   | { kind: 'source'; source: DataSource }
+  | { kind: 'workspace_table'; schema: string; table: string }
   | { kind: 'uc'; conn: UCConnection; schema: string; table: string }
   | { kind: 'sql' };
 
@@ -123,11 +135,22 @@ export default function Workbench({
   const [sqlTabs, setSqlTabs] = useState<SqlTab[]>(initialTabState.current.tabs);
   const [activeSqlTabId, setActiveSqlTabId] = useState<string>(initialTabState.current.activeTabId);
   const [tabResults, setTabResults] = useState<Record<string, QueryResult | null>>({});
+  const [tabParams, setTabParams] = useState<Record<string, QueryParam[]>>({});
+  const [showSnippetsPopover, setShowSnippetsPopover] = useState(false);
+  const snippetsMenuRef = useRef<HTMLDivElement | null>(null);
   const hydratedWorkspaceRef = useRef<number>(activeWorkspace.id);
+
+  const [workspaceTables, setWorkspaceTables] = useState<WorkspaceTableInfo[]>([]);
+  const [loadingWorkspaceTables, setLoadingWorkspaceTables] = useState(false);
 
   const activeSqlTab = sqlTabs.find((t) => t.id === activeSqlTabId) ?? sqlTabs[0];
   const sql = activeSqlTab?.sql ?? '';
   const queryResult = tabResults[activeSqlTabId] ?? null;
+  const activeParams = syncParamsWithSql(sql, tabParams[activeSqlTabId] ?? []);
+
+  function setActiveParams(next: QueryParam[], targetTabId = activeSqlTabId) {
+    setTabParams((prev) => ({ ...prev, [targetTabId]: next }));
+  }
 
   function setSql(nextSql: string) {
     setSqlTabs((prev) =>
@@ -193,12 +216,15 @@ export default function Workbench({
     setSqlTabs(loaded.tabs);
     setActiveSqlTabId(loaded.activeTabId);
     setTabResults({});
+    setTabParams({});
+    setShowSnippetsPopover(false);
     setSelectedSQL('');
     setSampleResult(null);
     setSummaryResult(null);
     setActiveSavedViz(null);
     setSampleTarget(null);
     setErrorMsg(null);
+    void refreshWorkspaceTables(activeWorkspace.id);
   }, [activeWorkspace.id]);
 
   // Debounced autosave of SQL tabs for the active workspace
@@ -250,16 +276,36 @@ export default function Workbench({
   }, []);
 
   useEffect(() => {
-    if (sources.length === 0) {
+    if (!showSnippetsPopover) return;
+    function onPointerDown(e: MouseEvent) {
+      if (snippetsMenuRef.current && !snippetsMenuRef.current.contains(e.target as Node)) {
+        setShowSnippetsPopover(false);
+      }
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') setShowSnippetsPopover(false);
+    }
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showSnippetsPopover]);
+
+  useEffect(() => {
+    if (sources.length === 0 && workspaceTables.length === 0) {
       setSchemaMap({});
       return;
     }
-    void apiFetch<{ tables?: Record<string, string[]> }>('/schema').then((res) => {
+    void apiFetch<{ tables?: Record<string, string[]> }>(
+      `/schema?workspace_id=${activeWorkspace.id}`,
+    ).then((res) => {
       if (res.ok && res.data.tables) {
         setSchemaMap(res.data.tables);
       }
     });
-  }, [sources]);
+  }, [sources, activeWorkspace.id, workspaceTables]);
 
   function toggleTheme() {
     const next = !dark;
@@ -316,6 +362,7 @@ export default function Workbench({
         workspace_id: activeWorkspace.id,
         query_id: qid,
         sql: sqlToRun,
+        params: activeParams,
         max_rows: maxRows,
         profile: shouldProfile,
       }),
@@ -337,6 +384,114 @@ export default function Workbench({
     if (storageStats?.mode === 'local') {
       void refreshStorageStats();
     }
+    if (isDdlStatement(sqlToRun)) {
+      void refreshWorkspaceTables();
+    }
+  }
+
+  async function refreshWorkspaceTables(wsId = activeWorkspace.id) {
+    setLoadingWorkspaceTables(true);
+    const res = await apiFetch<{ tables?: WorkspaceTableInfo[]; error?: string }>(
+      `/workspaces/${wsId}/tables`,
+    );
+    setLoadingWorkspaceTables(false);
+    if (res.ok && res.data.tables) {
+      setWorkspaceTables(res.data.tables);
+    }
+  }
+
+  async function loadWorkspaceTableSample(tbl: WorkspaceTableInfo, offset = 0) {
+    setSampleTarget({ kind: 'workspace_table', schema: tbl.schema, table: tbl.name });
+    setSampleOffset(offset);
+    setLoadingSample(true);
+    setErrorMsg(null);
+    setActiveTab('sample');
+
+    const qs = new URLSearchParams({
+      schema: tbl.schema,
+      table: tbl.name,
+      limit: '100',
+      offset: String(offset),
+    });
+    const res = await apiFetch<QueryResult & { error?: string }>(
+      `/workspaces/${activeWorkspace.id}/tables/sample?${qs.toString()}`,
+    );
+
+    setLoadingSample(false);
+    if (!res.ok || res.data.error) {
+      setErrorMsg(res.data.error ?? `Could not sample ${tbl.schema}.${tbl.name}.`);
+      return;
+    }
+    setSampleResult(res.data);
+  }
+
+  async function summarizeWorkspaceTable(tbl: WorkspaceTableInfo, pct = samplePercent) {
+    setSummaryTarget({ kind: 'workspace_table', schema: tbl.schema, table: tbl.name });
+    setLoadingSummary(true);
+    setErrorMsg(null);
+    setActiveTab('summarize');
+
+    const res = await apiFetch<SummaryResult & { error?: string }>(
+      `/workspaces/${activeWorkspace.id}/tables/summarize`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          schema: tbl.schema,
+          table: tbl.name,
+          sample_percent: pct,
+        }),
+      },
+    );
+
+    setLoadingSummary(false);
+    if (!res.ok || res.data.error) {
+      setErrorMsg(res.data.error ?? `Could not summarize ${tbl.schema}.${tbl.name}.`);
+      return;
+    }
+    setSummaryResult(res.data);
+  }
+
+  async function dropWorkspaceTable(tbl: WorkspaceTableInfo) {
+    const label = tbl.schema === 'main' ? tbl.name : `${tbl.schema}.${tbl.name}`;
+    const kind = tbl.type === 'VIEW' ? 'view' : 'table';
+    if (!window.confirm(`Drop ${kind} "${label}" from this workspace? This action cannot be undone.`)) {
+      return;
+    }
+
+    setErrorMsg(null);
+    const qs = new URLSearchParams({
+      schema: tbl.schema,
+      table: tbl.name,
+      type: tbl.type,
+    });
+    const res = await apiFetch<{ dropped?: boolean; error?: string }>(
+      `/workspaces/${activeWorkspace.id}/tables?${qs.toString()}`,
+      { method: 'DELETE' },
+    );
+
+    if (!res.ok || res.data.error) {
+      setErrorMsg(res.data.error ?? `Could not drop ${label}.`);
+      return;
+    }
+
+    if (
+      sampleTarget?.kind === 'workspace_table' &&
+      sampleTarget.schema === tbl.schema &&
+      sampleTarget.table === tbl.name
+    ) {
+      setSampleTarget(null);
+      setSampleResult(null);
+    }
+    void refreshWorkspaceTables();
+    if (storageStats?.mode === 'local') {
+      void refreshStorageStats();
+    }
+  }
+
+  function insertWorkspaceTableSelect(tbl: WorkspaceTableInfo) {
+    const ref =
+      tbl.schema === 'main' ? `"${tbl.name}"` : `"${tbl.schema}"."${tbl.name}"`;
+    setSql(`SELECT *\nFROM ${ref}\nLIMIT 100;`);
   }
 
   function formatStorageBytes(bytes: number): string {
@@ -396,6 +551,7 @@ export default function Workbench({
     }
     setStorageStats(res.data);
     setStorageNotice('Workspace DB reset to 0 B.');
+    void refreshWorkspaceTables();
   }
 
   async function saveCurrentQuery() {
@@ -417,6 +573,7 @@ export default function Workbench({
         body: JSON.stringify({
           name: saveQueryName.trim(),
           sql,
+          params_json: JSON.stringify(activeParams),
           result_snapshot_json: snapshot,
         }),
       },
@@ -435,6 +592,7 @@ export default function Workbench({
 
   function openSavedQuery(sq: SavedQuery) {
     setSql(sq.sql);
+    setActiveParams(syncParamsWithSql(sq.sql, parseStoredParams(sq.params_json)));
     setErrorMsg(null);
     setActiveSavedViz(null);
     if (sq.result_snapshot_json) {
@@ -460,7 +618,10 @@ export default function Workbench({
 
   function openSavedVisualization(v: Visualization) {
     setActiveSavedViz(v);
-    if (v.sql) setSql(v.sql);
+    if (v.sql) {
+      setSql(v.sql);
+      setActiveParams(syncParamsWithSql(v.sql, parseStoredParams(v.params_json)));
+    }
     setQueryResult(null);
     setActiveTab('visualizations');
   }
@@ -583,7 +744,12 @@ export default function Workbench({
 
     const res = await apiFetch<SummaryResult & { error?: string }>('/queries/summarize', {
       method: 'POST',
-      body: JSON.stringify({ sql, sample_percent: pct }),
+      body: JSON.stringify({
+        workspace_id: activeWorkspace.id,
+        sql,
+        params: activeParams,
+        sample_percent: pct,
+      }),
     });
 
     setLoadingSummary(false);
@@ -646,7 +812,12 @@ export default function Workbench({
         'X-XSRF-TOKEN': getXsrfToken(),
       },
       credentials: 'same-origin',
-      body: JSON.stringify({ sql, format }),
+      body: JSON.stringify({
+        workspace_id: activeWorkspace.id,
+        sql,
+        params: activeParams,
+        format,
+      }),
     });
 
     if (!res.ok) {
@@ -697,6 +868,11 @@ export default function Workbench({
   function rerunSummary() {
     if (summaryTarget.kind === 'source') {
       void summarizeSource(summaryTarget.source, samplePercent);
+    } else if (summaryTarget.kind === 'workspace_table') {
+      void summarizeWorkspaceTable(
+        { schema: summaryTarget.schema, name: summaryTarget.table, type: 'TABLE', columns: [] },
+        samplePercent,
+      );
     } else if (summaryTarget.kind === 'uc') {
       void summarizeUCTable(summaryTarget.conn, summaryTarget.schema, summaryTarget.table, samplePercent);
     } else {
@@ -708,6 +884,11 @@ export default function Workbench({
     if (!sampleTarget) return;
     if (sampleTarget.kind === 'source') {
       void loadSample(sampleTarget.source, nextOffset);
+    } else if (sampleTarget.kind === 'workspace_table') {
+      void loadWorkspaceTableSample(
+        { schema: sampleTarget.schema, name: sampleTarget.table, type: 'TABLE', columns: [] },
+        nextOffset,
+      );
     } else if (sampleTarget.kind === 'uc') {
       void loadUCSample(sampleTarget.conn, sampleTarget.schema, sampleTarget.table, nextOffset);
     }
@@ -721,16 +902,24 @@ export default function Workbench({
   const sampleLabel =
     sampleTarget?.kind === 'source'
       ? sampleTarget.source.name
-      : sampleTarget?.kind === 'uc'
-        ? `${sampleTarget.conn.name}.${sampleTarget.schema}.${sampleTarget.table}`
-        : '';
+      : sampleTarget?.kind === 'workspace_table'
+        ? sampleTarget.schema === 'main'
+          ? sampleTarget.table
+          : `${sampleTarget.schema}.${sampleTarget.table}`
+        : sampleTarget?.kind === 'uc'
+          ? `${sampleTarget.conn.name}.${sampleTarget.schema}.${sampleTarget.table}`
+          : '';
 
   const summaryLabel =
     summaryTarget.kind === 'source'
       ? summaryTarget.source.name
-      : summaryTarget.kind === 'uc'
-        ? `${summaryTarget.conn.name}.${summaryTarget.schema}.${summaryTarget.table}`
-        : 'SQL Query';
+      : summaryTarget.kind === 'workspace_table'
+        ? summaryTarget.schema === 'main'
+          ? summaryTarget.table
+          : `${summaryTarget.schema}.${summaryTarget.table}`
+        : summaryTarget.kind === 'uc'
+          ? `${summaryTarget.conn.name}.${summaryTarget.schema}.${summaryTarget.table}`
+          : 'SQL Query';
 
   return (
     <>
@@ -988,6 +1177,23 @@ export default function Workbench({
                   )}
                 </div>
               </div>
+
+              {/* Section 1b: Persistent Workspace Table Catalog */}
+              <WorkspaceTableCatalog
+                tables={workspaceTables}
+                loading={loadingWorkspaceTables}
+                storageMode={storageStats?.mode ?? 'local'}
+                selectedKey={
+                  sampleTarget?.kind === 'workspace_table'
+                    ? `${sampleTarget.schema}.${sampleTarget.table}`
+                    : null
+                }
+                onRefresh={() => void refreshWorkspaceTables()}
+                onSample={(tbl) => void loadWorkspaceTableSample(tbl, 0)}
+                onSummarize={(tbl) => void summarizeWorkspaceTable(tbl)}
+                onInsertSelect={insertWorkspaceTableSelect}
+                onDrop={(tbl) => void dropWorkspaceTable(tbl)}
+              />
 
               {/* Section 2: Workspace Saved Assets (Queries, Results, Visualizations, Notebooks) */}
               <div className="p-3 space-y-2.5">
@@ -1415,7 +1621,11 @@ export default function Workbench({
           <main className="flex flex-1 flex-col gap-3 min-w-0 min-h-0">
             {/* SQL Command Console (hidden while authoring full-height Notebook or viewing Dashboard) */}
             {activeTab !== 'notebooks' && activeTab !== 'dashboard' && (
-            <section className="flex flex-col rounded-2xl border border-slate-200/80 dark:border-white/[0.08] glass-panel h-64 shrink-0 overflow-hidden shadow-xl">
+            <section
+              className={`flex flex-col rounded-2xl border border-slate-200/80 dark:border-white/[0.08] glass-panel shrink-0 overflow-visible shadow-xl ${
+                activeParams.length > 0 ? 'min-h-72 max-h-[26rem]' : 'h-64'
+              }`}
+            >
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 dark:border-white/[0.08] bg-slate-50/70 dark:bg-white/[0.02] px-4 py-2">
                 <div className="flex items-center gap-2">
                   <Terminal className="h-3.5 w-3.5 text-cyan-500 dark:text-cyan-400 hidden sm:block" />
@@ -1485,6 +1695,87 @@ export default function Workbench({
                     <Wand2 className="h-3.5 w-3.5" />
                     Format
                   </button>
+
+                  {/* SQL Snippets & Saved Query Templates Popover */}
+                  <div className="relative" ref={snippetsMenuRef}>
+                    <button
+                      type="button"
+                      onClick={() => setShowSnippetsPopover((v) => !v)}
+                      aria-expanded={showSnippetsPopover}
+                      title="Insert a SQL template or saved query"
+                      className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+                        showSnippetsPopover
+                          ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-700 dark:text-cyan-200'
+                          : 'border-slate-200 dark:border-white/10 bg-white/60 dark:bg-white/[0.04] text-slate-600 dark:text-slate-300 hover:border-cyan-400'
+                      }`}
+                    >
+                      <Code2 className="h-3.5 w-3.5" />
+                      Snippets
+                    </button>
+
+                    {showSnippetsPopover && (
+                      <div className="absolute left-0 top-full z-40 mt-1.5 w-80 max-h-96 overflow-auto rounded-2xl border border-slate-200 dark:border-white/15 bg-white dark:bg-slate-950 p-2 shadow-2xl space-y-2">
+                        <div>
+                          <p className="px-2 py-1 font-mono text-[10px] font-semibold uppercase tracking-widest text-cyan-600 dark:text-cyan-400">
+                            Built-in Templates
+                          </p>
+                          <div className="space-y-1">
+                            {BUILTIN_SQL_SNIPPETS.map((snippet) => (
+                              <button
+                                key={snippet.id}
+                                type="button"
+                                onClick={() => {
+                                  setSql(snippet.sql);
+                                  setShowSnippetsPopover(false);
+                                }}
+                                className="w-full rounded-xl px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-white/[0.06] transition cursor-pointer"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                                    {snippet.title}
+                                  </span>
+                                  <span className="rounded bg-cyan-500/10 px-1.5 py-0.5 font-mono text-[9px] text-cyan-700 dark:text-cyan-300">
+                                    {snippet.category}
+                                  </span>
+                                </div>
+                                <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                  {snippet.description}
+                                </p>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {savedQueries.length > 0 && (
+                          <div className="border-t border-slate-200 dark:border-white/10 pt-2">
+                            <p className="px-2 py-1 font-mono text-[10px] font-semibold uppercase tracking-widest text-indigo-600 dark:text-indigo-400">
+                              Workspace Saved Queries ({savedQueries.length})
+                            </p>
+                            <div className="space-y-1">
+                              {savedQueries.map((sq) => (
+                                <button
+                                  key={`snip-sq-${sq.id}`}
+                                  type="button"
+                                  onClick={() => {
+                                    openSavedQuery(sq);
+                                    setShowSnippetsPopover(false);
+                                  }}
+                                  className="w-full rounded-xl px-2.5 py-1.5 text-left hover:bg-indigo-500/10 transition cursor-pointer"
+                                >
+                                  <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                                    {sq.name}
+                                  </p>
+                                  <p className="mt-0.5 truncate font-mono text-[10px] text-slate-400">
+                                    {sq.sql.replace(/\s+/g, ' ')}
+                                  </p>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
 
                   {showSaveQueryForm ? (
                     <div className="inline-flex items-center gap-1.5">
@@ -1581,7 +1872,13 @@ export default function Workbench({
                 onClose={closeSqlTab}
               />
 
-              <div className="flex-1 min-h-0">
+              <SqlParamsBar
+                sql={sql}
+                params={activeParams}
+                onChange={(next) => setActiveParams(next)}
+              />
+
+              <div className="flex-1 min-h-[120px] overflow-hidden rounded-b-2xl">
                 <Suspense
                   fallback={
                     <div className="flex h-full items-center justify-center font-mono text-xs text-slate-400">
@@ -1817,6 +2114,7 @@ export default function Workbench({
                   <ChartView
                     workspaceId={activeWorkspace.id}
                     sql={sql}
+                    sqlParams={activeParams}
                     queryResult={queryResult}
                     savedVisualizations={visualizations}
                     activeSavedViz={activeSavedViz}

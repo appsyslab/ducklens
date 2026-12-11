@@ -690,6 +690,28 @@ func (e *Engine) DescribeSources(ctx context.Context, sc SessionContext) (map[st
 		_ = rows.Close()
 		schemaMap[src.Name] = cols
 	}
+
+	if sc.WorkspaceID > 0 && e.StorageMode() != StorageModeMemory {
+		if wsTables, err := queryWorkspaceTablesOnConn(ctx, conn); err == nil {
+			for _, tbl := range wsTables {
+				colNames := make([]string, 0, len(tbl.Columns))
+				for _, c := range tbl.Columns {
+					colNames = append(colNames, c.Name)
+				}
+				if tbl.Schema == "main" {
+					if _, exists := schemaMap[tbl.Name]; !exists {
+						schemaMap[tbl.Name] = colNames
+					}
+				} else {
+					qualified := tbl.Schema + "." + tbl.Name
+					if _, exists := schemaMap[qualified]; !exists {
+						schemaMap[qualified] = colNames
+					}
+				}
+			}
+		}
+	}
+
 	return schemaMap, nil
 }
 

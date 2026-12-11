@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -195,26 +196,42 @@ type ColumnInfo struct {
 }
 
 type QueryResult struct {
-	Columns    []ColumnInfo `json:"columns"`
-	Rows       [][]any      `json:"rows"`
-	RowCount   int          `json:"row_count"`
-	Truncated  bool         `json:"truncated"`
-	DurationMs int64        `json:"duration_ms"`
+	Columns    []ColumnInfo  `json:"columns"`
+	Rows       [][]any       `json:"rows"`
+	RowCount   int           `json:"row_count"`
+	Truncated  bool          `json:"truncated"`
+	DurationMs int64         `json:"duration_ms"`
+	Profile    *QueryProfile `json:"profile,omitempty"`
+}
+
+type HistogramBin struct {
+	Label string  `json:"label"`
+	Low   float64 `json:"low"`
+	High  float64 `json:"high"`
+	Count int64   `json:"count"`
+}
+
+type TopValue struct {
+	Value string  `json:"value"`
+	Count int64   `json:"count"`
+	Pct   float64 `json:"pct"`
 }
 
 type SummaryColumn struct {
-	ColumnName     string `json:"column_name"`
-	ColumnType     string `json:"column_type"`
-	Min            string `json:"min"`
-	Max            string `json:"max"`
-	ApproxUnique   string `json:"approx_unique"`
-	Avg            string `json:"avg"`
-	Std            string `json:"std"`
-	Q25            string `json:"q25"`
-	Q50            string `json:"q50"`
-	Q75            string `json:"q75"`
-	Count          string `json:"count"`
-	NullPercentage string `json:"null_percentage"`
+	ColumnName     string         `json:"column_name"`
+	ColumnType     string         `json:"column_type"`
+	Min            string         `json:"min"`
+	Max            string         `json:"max"`
+	ApproxUnique   string         `json:"approx_unique"`
+	Avg            string         `json:"avg"`
+	Std            string         `json:"std"`
+	Q25            string         `json:"q25"`
+	Q50            string         `json:"q50"`
+	Q75            string         `json:"q75"`
+	Count          string         `json:"count"`
+	NullPercentage string         `json:"null_percentage"`
+	Histogram      []HistogramBin `json:"histogram,omitempty"`
+	TopValues      []TopValue     `json:"top_values,omitempty"`
 }
 
 type SummaryResult struct {
@@ -334,7 +351,7 @@ func (e *Engine) SampleUCTable(ctx context.Context, uc UCSpec, schemaName, table
 		limit,
 		offset,
 	)
-	return e.executeSQLInternal(ctx, "", query, sc, limit, true)
+	return e.executeSQLInternal(ctx, ExecuteSQLOptions{MaxRows: limit}, query, sc, true)
 }
 
 func (e *Engine) SummarizeUCTable(ctx context.Context, uc UCSpec, schemaName, tableName string, secrets []S3SecretSpec, samplePercent int) (*SummaryResult, error) {
@@ -356,19 +373,30 @@ func (e *Engine) SummarizeUCTable(ctx context.Context, uc UCSpec, schemaName, ta
 	return e.runSummarize(ctx, base, sc, samplePercent, true)
 }
 
+type ExecuteSQLOptions struct {
+	QueryID string
+	MaxRows int
+	Profile bool
+}
+
 func (e *Engine) ExecuteSQL(ctx context.Context, rawSQL string, sc SessionContext, maxRows int) (*QueryResult, error) {
-	return e.executeSQLInternal(ctx, "", rawSQL, sc, maxRows, false)
+	return e.executeSQLInternal(ctx, ExecuteSQLOptions{MaxRows: maxRows}, rawSQL, sc, false)
 }
 
 func (e *Engine) ExecuteSQLWithID(ctx context.Context, queryID, rawSQL string, sc SessionContext, maxRows int) (*QueryResult, error) {
-	return e.executeSQLInternal(ctx, queryID, rawSQL, sc, maxRows, false)
+	return e.executeSQLInternal(ctx, ExecuteSQLOptions{QueryID: queryID, MaxRows: maxRows}, rawSQL, sc, false)
 }
 
-func (e *Engine) executeSQLInternal(ctx context.Context, queryID, rawSQL string, sc SessionContext, maxRows int, strictUC bool) (*QueryResult, error) {
+func (e *Engine) ExecuteSQLWithOptions(ctx context.Context, rawSQL string, sc SessionContext, opts ExecuteSQLOptions) (*QueryResult, error) {
+	return e.executeSQLInternal(ctx, opts, rawSQL, sc, false)
+}
+
+func (e *Engine) executeSQLInternal(ctx context.Context, opts ExecuteSQLOptions, rawSQL string, sc SessionContext, strictUC bool) (*QueryResult, error) {
 	cleaned := strings.TrimSpace(rawSQL)
 	if cleaned == "" {
 		return nil, fmt.Errorf("SQL query is required")
 	}
+	maxRows := opts.MaxRows
 	if maxRows <= 0 || maxRows > maxAllowedRows {
 		maxRows = defaultMaxRows
 	}
@@ -377,12 +405,13 @@ func (e *Engine) executeSQLInternal(ctx context.Context, queryID, rawSQL string,
 		"db.system", "duckdb",
 		"duckdb.max_rows", maxRows,
 		"duckdb.sources_count", len(sc.Sources),
+		"duckdb.profile", opts.Profile,
 	)
 	defer span.End()
 
 	ctx, cancel := context.WithTimeout(ctx, e.QueryTimeout)
 	defer cancel()
-	unregister := e.registerCancel(queryID, cancel)
+	unregister := e.registerCancel(opts.QueryID, cancel)
 	defer unregister()
 
 	conn, closeFn, err := e.openSession(ctx, sc, strictUC)
@@ -393,6 +422,22 @@ func (e *Engine) executeSQLInternal(ctx context.Context, queryID, rawSQL string,
 	}
 	defer closeFn()
 
+	var profilePath string
+	if opts.Profile {
+		if tmpFile, tmpErr := os.CreateTemp("", "ducklens-profile-*.json"); tmpErr == nil {
+			profilePath = tmpFile.Name()
+			_ = tmpFile.Close()
+			defer os.Remove(profilePath)
+
+			if _, err := conn.ExecContext(ctx, "PRAGMA enable_profiling = 'json'"); err == nil {
+				_, _ = conn.ExecContext(ctx, "PRAGMA profiling_mode = 'detailed'")
+				_, _ = conn.ExecContext(ctx, fmt.Sprintf("PRAGMA profiling_output = %s", quoteLiteral(profilePath)))
+			} else {
+				profilePath = ""
+			}
+		}
+	}
+
 	start := time.Now()
 	rows, err := conn.QueryContext(ctx, cleaned)
 	if err != nil {
@@ -402,10 +447,10 @@ func (e *Engine) executeSQLInternal(ctx context.Context, queryID, rawSQL string,
 		e.Telemetry.RecordQuery(ctx, "query", cleaned, dur, 0, err)
 		return nil, fmt.Errorf("duckdb query error: %w", err)
 	}
-	defer rows.Close()
 
 	colTypes, err := rows.ColumnTypes()
 	if err != nil {
+		_ = rows.Close()
 		return nil, fmt.Errorf("reading column types: %w", err)
 	}
 
@@ -432,6 +477,7 @@ func (e *Engine) executeSQLInternal(ctx context.Context, queryID, rawSQL string,
 			break
 		}
 		if err := rows.Scan(scanPtrs...); err != nil {
+			_ = rows.Close()
 			return nil, fmt.Errorf("scanning row: %w", err)
 		}
 		row := make([]any, len(cols))
@@ -441,15 +487,32 @@ func (e *Engine) executeSQLInternal(ctx context.Context, queryID, rawSQL string,
 		resultRows = append(resultRows, row)
 	}
 
-	if err := rows.Err(); err != nil {
+	rowsErr := rows.Err()
+	// Close rows explicitly before reading the profiling output file so DuckDB flushes it.
+	_ = rows.Close()
+
+	if rowsErr != nil {
 		dur := time.Since(start).Milliseconds()
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		e.Telemetry.RecordQuery(ctx, "query", cleaned, dur, len(resultRows), err)
-		return nil, fmt.Errorf("iterating rows: %w", err)
+		span.RecordError(rowsErr)
+		span.SetStatus(codes.Error, rowsErr.Error())
+		e.Telemetry.RecordQuery(ctx, "query", cleaned, dur, len(resultRows), rowsErr)
+		return nil, fmt.Errorf("iterating rows: %w", rowsErr)
 	}
 
 	dur := time.Since(start).Milliseconds()
+	var profile *QueryProfile
+	if profilePath != "" {
+		_, _ = conn.ExecContext(context.Background(), "PRAGMA disable_profiling")
+		if rawProfile, readErr := os.ReadFile(profilePath); readErr == nil && len(rawProfile) > 0 {
+			if parsed, parseErr := ParseDuckDBProfileJSON(rawProfile); parseErr == nil {
+				if parsed.TotalRows == 0 && len(resultRows) > 0 {
+					parsed.TotalRows = int64(len(resultRows))
+				}
+				profile = parsed
+			}
+		}
+	}
+
 	span.SetAttributes(
 		attribute.Int("duckdb.row_count", len(resultRows)),
 		attribute.Bool("duckdb.truncated", truncated),
@@ -464,6 +527,7 @@ func (e *Engine) executeSQLInternal(ctx context.Context, queryID, rawSQL string,
 		RowCount:   len(resultRows),
 		Truncated:  truncated,
 		DurationMs: dur,
+		Profile:    profile,
 	}, nil
 }
 
@@ -629,6 +693,12 @@ func (e *Engine) DescribeSources(ctx context.Context, sc SessionContext) (map[st
 	return schemaMap, nil
 }
 
+const (
+	maxSummarizeEnrichedCols = 24
+	summarizeHistogramBins   = 10
+	summarizeTopKLimit       = 5
+)
+
 func (e *Engine) runSummarize(ctx context.Context, baseSelect string, sc SessionContext, samplePercent int, strictUC bool) (*SummaryResult, error) {
 	if samplePercent <= 0 || samplePercent > 100 {
 		samplePercent = 100
@@ -651,14 +721,34 @@ func (e *Engine) runSummarize(ctx context.Context, baseSelect string, sc Session
 	}
 	defer closeFn()
 
-	var stmt string
+	start := time.Now()
+
+	// Materialize the base/sampled relation once into a session-local temp table so SUMMARIZE
+	// and per-column histogram / top-K queries reuse the same snapshot.
+	const tempRel = "_ducklens_sum_src"
+	var createTempStmt string
 	if samplePercent < 100 {
-		stmt = fmt.Sprintf(`SUMMARIZE %s USING SAMPLE %d PERCENT`, baseSelect, samplePercent)
+		createTempStmt = fmt.Sprintf(`CREATE OR REPLACE TEMP TABLE %s AS %s USING SAMPLE %d PERCENT`, tempRel, baseSelect, samplePercent)
 	} else {
-		stmt = fmt.Sprintf(`SUMMARIZE %s`, baseSelect)
+		createTempStmt = fmt.Sprintf(`CREATE OR REPLACE TEMP TABLE %s AS %s`, tempRel, baseSelect)
 	}
 
-	start := time.Now()
+	materialized := false
+	var stmt string
+	if _, tempErr := conn.ExecContext(ctx, createTempStmt); tempErr == nil {
+		materialized = true
+		defer func() {
+			_, _ = conn.ExecContext(context.Background(), fmt.Sprintf(`DROP TABLE IF EXISTS %s`, tempRel))
+		}()
+		stmt = fmt.Sprintf(`SUMMARIZE SELECT * FROM %s`, tempRel)
+	} else {
+		if samplePercent < 100 {
+			stmt = fmt.Sprintf(`SUMMARIZE %s USING SAMPLE %d PERCENT`, baseSelect, samplePercent)
+		} else {
+			stmt = fmt.Sprintf(`SUMMARIZE %s`, baseSelect)
+		}
+	}
+
 	rows, err := conn.QueryContext(ctx, stmt)
 	if err != nil {
 		dur := time.Since(start).Milliseconds()
@@ -667,10 +757,10 @@ func (e *Engine) runSummarize(ctx context.Context, baseSelect string, sc Session
 		e.Telemetry.RecordQuery(ctx, "summarize", stmt, dur, 0, err)
 		return nil, fmt.Errorf("duckdb summarize error: %w", err)
 	}
-	defer rows.Close()
 
 	colNames, err := rows.Columns()
 	if err != nil {
+		_ = rows.Close()
 		return nil, fmt.Errorf("reading summarize columns: %w", err)
 	}
 
@@ -683,6 +773,7 @@ func (e *Engine) runSummarize(ctx context.Context, baseSelect string, sc Session
 	summaryCols := make([]SummaryColumn, 0)
 	for rows.Next() {
 		if err := rows.Scan(scanPtrs...); err != nil {
+			_ = rows.Close()
 			return nil, fmt.Errorf("scanning summarize row: %w", err)
 		}
 
@@ -707,12 +798,18 @@ func (e *Engine) runSummarize(ctx context.Context, baseSelect string, sc Session
 		})
 	}
 
-	if err := rows.Err(); err != nil {
+	rowsErr := rows.Err()
+	_ = rows.Close()
+	if rowsErr != nil {
 		dur := time.Since(start).Milliseconds()
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		e.Telemetry.RecordQuery(ctx, "summarize", stmt, dur, len(summaryCols), err)
-		return nil, fmt.Errorf("iterating summarize rows: %w", err)
+		span.RecordError(rowsErr)
+		span.SetStatus(codes.Error, rowsErr.Error())
+		e.Telemetry.RecordQuery(ctx, "summarize", stmt, dur, len(summaryCols), rowsErr)
+		return nil, fmt.Errorf("iterating summarize rows: %w", rowsErr)
+	}
+
+	if materialized {
+		enrichSummaryColumns(ctx, conn, tempRel, summaryCols)
 	}
 
 	dur := time.Since(start).Milliseconds()
@@ -727,6 +824,200 @@ func (e *Engine) runSummarize(ctx context.Context, baseSelect string, sc Session
 		DurationMs:    dur,
 		SamplePercent: samplePercent,
 	}, nil
+}
+
+func enrichSummaryColumns(ctx context.Context, conn *sql.Conn, tempRel string, cols []SummaryColumn) {
+	profiled := 0
+	for i := range cols {
+		if profiled >= maxSummarizeEnrichedCols {
+			break
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		col := &cols[i]
+		if col.ColumnName == "" || isComplexDuckType(col.ColumnType) {
+			continue
+		}
+
+		totalCount, _ := strconv.ParseInt(strings.TrimSpace(col.Count), 10, 64)
+		if totalCount <= 0 {
+			continue
+		}
+
+		if isNumericDuckType(col.ColumnType) {
+			minVal, errMin := strconv.ParseFloat(strings.TrimSpace(col.Min), 64)
+			maxVal, errMax := strconv.ParseFloat(strings.TrimSpace(col.Max), 64)
+			if errMin == nil && errMax == nil && !math.IsNaN(minVal) && !math.IsNaN(maxVal) && !math.IsInf(minVal, 0) && !math.IsInf(maxVal, 0) && maxVal > minVal {
+				if bins := queryNumericHistogram(ctx, conn, tempRel, col.ColumnName, minVal, maxVal); len(bins) > 0 {
+					col.Histogram = bins
+					profiled++
+				}
+			}
+			continue
+		}
+
+		if isCategoricalDuckType(col.ColumnType) {
+			if topVals := queryTopValues(ctx, conn, tempRel, col.ColumnName, totalCount); len(topVals) > 0 {
+				col.TopValues = topVals
+				profiled++
+			}
+		}
+	}
+}
+
+func isComplexDuckType(colType string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(colType))
+	if strings.Contains(upper, "[") || strings.Contains(upper, "]") {
+		return true
+	}
+	for _, prefix := range []string{"STRUCT", "LIST", "MAP", "ARRAY", "UNION", "BLOB", "BIT", "JSON", "GEOMETRY"} {
+		if strings.HasPrefix(upper, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isNumericDuckType(colType string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(colType))
+	for _, prefix := range []string{
+		"TINYINT", "SMALLINT", "INTEGER", "INT", "BIGINT", "HUGEINT",
+		"UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT", "UHUGEINT",
+		"FLOAT", "DOUBLE", "REAL", "DECIMAL", "NUMERIC",
+	} {
+		if strings.HasPrefix(upper, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isCategoricalDuckType(colType string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(colType))
+	for _, prefix := range []string{
+		"VARCHAR", "TEXT", "STRING", "CHAR", "BOOLEAN", "BOOL",
+		"ENUM", "UUID", "DATE", "TIME", "TIMESTAMP",
+	} {
+		if strings.HasPrefix(upper, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func queryNumericHistogram(ctx context.Context, conn *sql.Conn, tempRel, colName string, minVal, maxVal float64) []HistogramBin {
+	span := maxVal - minVal
+	if span <= 0 {
+		return nil
+	}
+	qCol := quoteIdent(colName)
+	query := fmt.Sprintf(
+		`SELECT LEAST(%d, GREATEST(0, CAST(FLOOR((CAST(%s AS DOUBLE) - %.17g) / %.17g * %d) AS INTEGER))) AS b, COUNT(*) AS cnt FROM %s WHERE %s IS NOT NULL AND isfinite(CAST(%s AS DOUBLE)) GROUP BY b ORDER BY b`,
+		summarizeHistogramBins-1,
+		qCol,
+		minVal,
+		span,
+		summarizeHistogramBins,
+		tempRel,
+		qCol,
+		qCol,
+	)
+
+	rows, err := conn.QueryContext(ctx, query)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+
+	counts := make([]int64, summarizeHistogramBins)
+	var total int64
+	for rows.Next() {
+		var bucket int
+		var cnt int64
+		if err := rows.Scan(&bucket, &cnt); err != nil {
+			return nil
+		}
+		if bucket >= 0 && bucket < summarizeHistogramBins {
+			counts[bucket] += cnt
+			total += cnt
+		}
+	}
+	if err := rows.Err(); err != nil || total == 0 {
+		return nil
+	}
+
+	step := span / float64(summarizeHistogramBins)
+	bins := make([]HistogramBin, summarizeHistogramBins)
+	for i := 0; i < summarizeHistogramBins; i++ {
+		low := minVal + float64(i)*step
+		high := minVal + float64(i+1)*step
+		if i == summarizeHistogramBins-1 {
+			high = maxVal
+		}
+		bins[i] = HistogramBin{
+			Label: fmt.Sprintf("%s–%s", formatCompactNumber(low), formatCompactNumber(high)),
+			Low:   low,
+			High:  high,
+			Count: counts[i],
+		}
+	}
+	return bins
+}
+
+func queryTopValues(ctx context.Context, conn *sql.Conn, tempRel, colName string, totalCount int64) []TopValue {
+	qCol := quoteIdent(colName)
+	query := fmt.Sprintf(
+		`SELECT CAST(%s AS VARCHAR) AS val, COUNT(*) AS cnt FROM %s WHERE %s IS NOT NULL GROUP BY val ORDER BY cnt DESC, val ASC LIMIT %d`,
+		qCol,
+		tempRel,
+		qCol,
+		summarizeTopKLimit,
+	)
+
+	rows, err := conn.QueryContext(ctx, query)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+
+	out := make([]TopValue, 0, summarizeTopKLimit)
+	for rows.Next() {
+		var val string
+		var cnt int64
+		if err := rows.Scan(&val, &cnt); err != nil {
+			return nil
+		}
+		pct := 0.0
+		if totalCount > 0 {
+			pct = math.Round((float64(cnt)/float64(totalCount))*1000) / 10
+		}
+		out = append(out, TopValue{
+			Value: val,
+			Count: cnt,
+			Pct:   pct,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil
+	}
+	return out
+}
+
+func formatCompactNumber(v float64) string {
+	abs := math.Abs(v)
+	switch {
+	case abs >= 1e9:
+		return fmt.Sprintf("%.1fB", v/1e9)
+	case abs >= 1e6:
+		return fmt.Sprintf("%.1fM", v/1e6)
+	case abs >= 1e3:
+		return fmt.Sprintf("%.1fK", v/1e3)
+	case abs == math.Trunc(abs):
+		return fmt.Sprintf("%.0f", v)
+	default:
+		return fmt.Sprintf("%.2g", v)
+	}
 }
 
 func (e *Engine) applyResourceGuardrails(ctx context.Context, conn *sql.Conn) {

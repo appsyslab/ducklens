@@ -118,12 +118,58 @@ export interface ColumnInfo {
   type: string;
 }
 
+export interface ProfileNode {
+  id: string;
+  operator_name: string;
+  operator_type?: string;
+  wall_time_ms: number;
+  self_time_ms: number;
+  pct_of_total: number;
+  cardinality: number;
+  rows_scanned?: number;
+  extra_info?: Record<string, string>;
+  children?: ProfileNode[];
+}
+
+export interface ProfileBottleneck {
+  node_id: string;
+  operator_name: string;
+  self_time_ms: number;
+  wall_time_ms: number;
+  pct_of_total: number;
+  cardinality: number;
+  extra_summary?: string;
+}
+
+export interface QueryProfile {
+  query_name?: string;
+  total_time_ms: number;
+  total_rows: number;
+  operator_count: number;
+  root?: ProfileNode | null;
+  bottlenecks: ProfileBottleneck[];
+}
+
 export interface QueryResult {
   columns: ColumnInfo[];
   rows: unknown[][];
   row_count: number;
   truncated: boolean;
   duration_ms: number;
+  profile?: QueryProfile | null;
+}
+
+export interface HistogramBin {
+  label: string;
+  low: number;
+  high: number;
+  count: number;
+}
+
+export interface TopValue {
+  value: string;
+  count: number;
+  pct: number;
 }
 
 export interface SummaryColumn {
@@ -139,6 +185,8 @@ export interface SummaryColumn {
   q75: string;
   count: string;
   null_percentage: string;
+  histogram?: HistogramBin[];
+  top_values?: TopValue[];
 }
 
 export interface SummaryResult {

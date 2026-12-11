@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>DuckLens Grid Benchmark: Plain HTML Table vs 2D Virtualized Grid</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: ui-monospace, monospace; font-size: 12px; }
+    #stage { width: 1200px; height: 600px; overflow: auto; position: relative; border: 1px solid #333; }
+    table { border-collapse: collapse; width: max-content; }
+    th, td { height: 32px; width: 160px; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 8px; border-bottom: 1px solid #222; }
+    .v-row { position: absolute; left: 0; height: 32px; display: flex; }
+    .v-cell { position: absolute; top: 0; height: 32px; width: 160px; line-height: 32px; padding: 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-bottom: 1px solid #222; }
+  </style>
+</head>
+<body>
+  <div id="stage"></div>
+  <pre id="results">RUNNING...</pre>
+  <script>
+    const COLS = 20;
+    const ROW_HEIGHT = 32;
+    const COL_WIDTH = 160;
+    const VIEWPORT_W = 1200;
+    const VIEWPORT_H = 600;
+    const OVERSCAN_Y = 10;
+    const OVERSCAN_X = 3;
+
+    function nextFrame() {
+      return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }
+
+    function generateData(rowCount) {
+      const rows = new Array(rowCount);
+      const regions = ['us-east', 'us-west', 'eu-central', 'ap-south'];
+      for (let i = 0; i < rowCount; i++) {
+        const row = new Array(COLS);
+        row[0] = i;
+        row[1] = `user_${(i * 2654435761) >>> 0}`;
+        row[2] = regions[i % 4];
+        row[3] = (i * 13.37) % 10000;
+        row[4] = i % 10 === 0 ? null : `order-${100000 - i}`;
+        row[5] = { id: i, tags: ['a', 'b'], active: i % 2 === 0 };
+        for (let c = 6; c < COLS; c++) {
+          row[c] = c % 2 === 0 ? (i + c) * 3.14 : `val_${c}_${i % 997}`;
+        }
+        rows[i] = row;
+      }
+      return rows;
+    }
+
+    function formatCell(val) {
+      if (val === null || val === undefined) return 'NULL';
+      if (typeof val === 'object') return Array.isArray(val) ? '[…]' : '{…}';
+      return String(val);
+    }
+
+    function getHeapMB() {
+      if (performance && performance.memory) {
+        return +(performance.memory.usedJSHeapSize / (1024 * 1024)).toFixed(2);
+      }
+      return null;
+    }
+
+    async function benchPlainTable(rows) {
+      const stage = document.getElementById('stage');
+      stage.innerHTML = '';
+      stage.scrollTop = 0;
+      stage.scrollLeft = 0;
+      await nextFrame();
+
+      const heapBefore = getHeapMB();
+      const t0 = performance.now();
+
+      const table = document.createElement('table');
+      const thead = document.createElement('thead');
+      const htr = document.createElement('tr');
+      for (let c = 0; c < COLS; c++) {
+        const th = document.createElement('th');
+        th.textContent = `col_${c}`;
+        htr.appendChild(th);
+      }
+      thead.appendChild(htr);
+      table.appendChild(thead);
+
+      const tbody = document.createElement('tbody');
+      const frag = document.createDocumentFragment();
+      for (let r = 0; r < rows.length; r++) {
+        const tr = document.createElement('tr');
+        const row = rows[r];
+        for (let c = 0; c < COLS; c++) {
+          const td = document.createElement('td');
+          td.textContent = formatCell(row[c]);
+          tr.appendChild(td);
+        }
+        frag.appendChild(tr);
+      }
+      tbody.appendChild(frag);
+      table.appendChild(tbody);
+      stage.appendChild(table);
+
+      const jsTimeMs = +(performance.now() - t0).toFixed(1);
+      await nextFrame();
+      const renderAndPaintMs = +(performance.now() - t0).toFixed(1);
+      const domNodes = stage.querySelectorAll('*').length;
+      const heapAfter = getHeapMB();
+
+      const scrollTimes = [];
+      for (let s = 1; s <= 10; s++) {
+        const st0 = performance.now();
+        stage.scrollTop = Math.floor((rows.length * ROW_HEIGHT * s) / 12);
+        await nextFrame();
+        scrollTimes.push(performance.now() - st0);
+      }
+      const avgScrollFrameMs = +(scrollTimes.reduce((a, b) => a + b, 0) / scrollTimes.length).toFixed(1);
+
+      stage.innerHTML = '';
+      await nextFrame();
+
+      return {
+        domNodes,
+        jsTimeMs,
+        renderAndPaintMs,
+        heapDeltaMB: heapBefore !== null && heapAfter !== null ? +(heapAfter - heapBefore).toFixed(2) : null,
+        heapAfterMB: heapAfter,
+        avgScrollFrameMs,
+      };
+    }
+
+    function renderVirtualWindow(stage, rows, scrollTop, scrollLeft) {
+      const startRow = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN_Y);
+      const endRow = Math.min(rows.length - 1, Math.ceil((scrollTop + VIEWPORT_H) / ROW_HEIGHT) + OVERSCAN_Y);
+      const startCol = Math.max(0, Math.floor(scrollLeft / COL_WIDTH) - OVERSCAN_X);
+      const endCol = Math.min(COLS - 1, Math.ceil((scrollLeft + VIEWPORT_W) / COL_WIDTH) + OVERSCAN_X);
+
+      let canvas = stage.firstChild;
+      if (!canvas) {
+        canvas = document.createElement('div');
+        canvas.style.position = 'relative';
+        canvas.style.height = `${rows.length * ROW_HEIGHT}px`;
+        canvas.style.width = `${COLS * COL_WIDTH}px`;
+        stage.appendChild(canvas);
+      }
+      canvas.innerHTML = '';
+      const frag = document.createDocumentFragment();
+      for (let r = startRow; r <= endRow; r++) {
+        const rowEl = document.createElement('div');
+        rowEl.className = 'v-row';
+        rowEl.style.transform = `translateY(${r * ROW_HEIGHT}px)`;
+        rowEl.style.width = `${COLS * COL_WIDTH}px`;
+        const row = rows[r];
+        for (let c = startCol; c <= endCol; c++) {
+          const cell = document.createElement('div');
+          cell.className = 'v-cell';
+          cell.style.transform = `translateX(${c * COL_WIDTH}px)`;
+          cell.textContent = formatCell(row[c]);
+          rowEl.appendChild(cell);
+        }
+        frag.appendChild(rowEl);
+      }
+      canvas.appendChild(frag);
+    }
+
+    async function benchVirtualGrid(rows) {
+      const stage = document.getElementById('stage');
+      stage.innerHTML = '';
+      stage.scrollTop = 0;
+      stage.scrollLeft = 0;
+      await nextFrame();
+
+      const heapBefore = getHeapMB();
+      const t0 = performance.now();
+
+      renderVirtualWindow(stage, rows, 0, 0);
+
+      const jsTimeMs = +(performance.now() - t0).toFixed(1);
+      await nextFrame();
+      const renderAndPaintMs = +(performance.now() - t0).toFixed(1);
+      const domNodes = stage.querySelectorAll('*').length;
+      const heapAfter = getHeapMB();
+
+      const scrollTimes = [];
+      for (let s = 1; s <= 10; s++) {
+        const st0 = performance.now();
+        const nextTop = Math.floor((rows.length * ROW_HEIGHT * s) / 12);
+        stage.scrollTop = nextTop;
+        renderVirtualWindow(stage, rows, nextTop, (s % 3) * 320);
+        await nextFrame();
+        scrollTimes.push(performance.now() - st0);
+      }
+      const avgScrollFrameMs = +(scrollTimes.reduce((a, b) => a + b, 0) / scrollTimes.length).toFixed(1);
+
+      stage.innerHTML = '';
+      await nextFrame();
+
+      return {
+        domNodes,
+        jsTimeMs,
+        renderAndPaintMs,
+        heapDeltaMB: heapBefore !== null && heapAfter !== null ? +(heapAfter - heapBefore).toFixed(2) : null,
+        heapAfterMB: heapAfter,
+        avgScrollFrameMs,
+      };
+    }
+
+    function benchSort(rows) {
+      const copyOld = rows.slice();
+      const tOld = performance.now();
+      copyOld.sort((a, b) => {
+        const av = a[4], bv = b[4];
+        if (av === null && bv === null) return 0;
+        if (av === null) return 1;
+        if (bv === null) return -1;
+        return String(av).localeCompare(String(bv), undefined, { numeric: true });
+      });
+      const oldSortMs = +(performance.now() - tOld).toFixed(1);
+
+      const copyNew = rows.slice();
+      const tNew = performance.now();
+      copyNew.sort((a, b) => {
+        const av = a[4], bv = b[4];
+        if (av === null && bv === null) return 0;
+        if (av === null) return 1;
+        if (bv === null) return -1;
+        const as = String(av), bs = String(bv);
+        return as < bs ? -1 : as > bs ? 1 : 0;
+      });
+      const newSortMs = +(performance.now() - tNew).toFixed(1);
+
+      return { oldSortMs, newSortMs };
+    }
+
+    (async () => {
+      const sizes = [1000, 10000, 50000];
+      const out = { userAgent: navigator.userAgent, cols: COLS, benchmarks: {} };
+
+      for (const n of sizes) {
+        const rows = generateData(n);
+        const plain = await benchPlainTable(rows);
+        const virtual = await benchVirtualGrid(rows);
+        const sort = benchSort(rows);
+        out.benchmarks[n] = { plain, virtual, sort };
+      }
+
+      const rows100k = generateData(100000);
+      const virtual100k = await benchVirtualGrid(rows100k);
+      const sort100k = benchSort(rows100k);
+      out.benchmarks[100000] = { plain: 'skipped (2,100,000+ DOM nodes)', virtual: virtual100k, sort: sort100k };
+
+      document.getElementById('results').textContent = JSON.stringify(out, null, 2);
+      document.title = 'DONE';
+    })();
+  </script>
+</body>
+</html>

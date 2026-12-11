@@ -10,6 +10,7 @@ import (
 	"go.laravel.com/web"
 
 	"github.com/appsyslab/ducklens/actions"
+	"github.com/appsyslab/ducklens/duckengine"
 	"github.com/appsyslab/ducklens/models"
 	"github.com/appsyslab/ducklens/services"
 )
@@ -19,6 +20,7 @@ type ExecuteQuery struct {
 	QueryID     string `json:"query_id"`
 	SQL         string `json:"sql"`
 	MaxRows     int    `json:"max_rows"`
+	Profile     bool   `json:"profile"`
 }
 
 func (f *ExecuteQuery) Rules() validation.Rules {
@@ -44,7 +46,11 @@ func Store(r *web.Request) *web.Response {
 	}
 
 	sqlText := strings.TrimSpace(form.SQL)
-	result, execErr := services.From(r).DuckDB.ExecuteSQLWithID(r, form.QueryID, sqlText, sc, form.MaxRows)
+	result, execErr := services.From(r).DuckDB.ExecuteSQLWithOptions(r, sqlText, sc, duckengine.ExecuteSQLOptions{
+		QueryID: form.QueryID,
+		MaxRows: form.MaxRows,
+		Profile: form.Profile,
+	})
 
 	entry := models.QueryHistory{
 		UserID:      user.ID,

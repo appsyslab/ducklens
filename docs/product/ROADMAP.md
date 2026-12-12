@@ -2,7 +2,7 @@
 
 **Repository:** `github.com/appsyslab/ducklens` (MIT License)  
 **Current Release:** `v0.2.0`  
-**Last Updated:** 2026-12-04
+**Last Updated:** 2026-12-11
 
 ---
 
@@ -33,7 +33,7 @@
   - "Run & Profile" toggle capturing DuckDB JSON profiling output.
   - Interactive physical operator DAG (`PARQUET_SCAN`, `HASH_JOIN`, `HASH_GROUP_BY`, etc.) color-coded by wall time and cardinality.
   - Bottleneck summary table (top operators, self/wall time, cardinality) and operator detail inspector.
-- [ ] **Virtualized Data Grid & Nested Cell Inspector:**
+- [x] **Virtualized Data Grid & Nested Cell Inspector:**
   - True row/column virtualization for 100k+ row result sets at 60 FPS.
   - Slide-over inspector drawer for `STRUCT`, `LIST`, `MAP`, and formatted `JSON` cells.
   - Push-down column sorting, quick filter bar, and copy-as-Markdown / copy-as-SQL-IN-list.
@@ -51,12 +51,12 @@
 - [ ] **Expanded File & Table Formats:**
   - First-class support for **JSON / NDJSON**, **Excel (`.xlsx`)** via DuckDB `spatial`/`excel`, **Apache Iceberg**, and standalone **Delta Lake** paths (without requiring Unity Catalog).
   - Direct attach & schema browser for existing local `.duckdb` and `.sqlite` database files (read-only or read-write toggle).
-- [ ] **Workspace Table Catalog Browser:**
+- [x] **Workspace Table Catalog Browser:**
   - Dedicated sidebar section listing persistent tables/views created in `ws_<id>.duckdb` (via `CREATE TABLE`) with row counts, column types, and quick `Sample` / `Summarize` / `Drop` actions.
 - [ ] **Expanded Visualizations:**
   - Scatter plots, stacked bars, multi-series line charts, KPI stat cards, and PNG/SVG chart export.
   - Drag-and-drop dashboard grid layout and cross-filtering.
-- [ ] **SQL Snippets & Parameterized Queries:**
+- [x] **SQL Snippets & Parameterized Queries:**
   - `{{param}}` template variables with inline UI input controls for reusable workspace queries and dashboards.
 
 ---

@@ -25,6 +25,7 @@ export interface SavedQuery {
   workspace_id: number;
   name: string;
   sql: string;
+  params_json: string;
   result_snapshot_json: string;
   created_at: string;
   updated_at: string;
@@ -37,6 +38,7 @@ export interface Visualization {
   name: string;
   chart_type: 'bar' | 'line' | 'area';
   sql: string;
+  params_json: string;
   x_column: string;
   y_column: string;
   data_json: string;
@@ -116,6 +118,21 @@ export interface UCTableInfo {
 export interface ColumnInfo {
   name: string;
   type: string;
+}
+
+export interface WorkspaceTableInfo {
+  schema: string;
+  name: string;
+  type: 'TABLE' | 'VIEW';
+  row_count?: number | null;
+  columns: ColumnInfo[];
+}
+
+export interface QueryParam {
+  name: string;
+  type: 'string' | 'number' | 'boolean' | 'date' | 'identifier';
+  value: string;
+  default?: string;
 }
 
 export interface ProfileNode {

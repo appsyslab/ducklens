@@ -34,6 +34,7 @@ import (
 	"github.com/appsyslab/ducklens/handlers/workbench"
 	"github.com/appsyslab/ducklens/handlers/workspaces"
 	"github.com/appsyslab/ducklens/handlers/workspacestorage"
+	"github.com/appsyslab/ducklens/handlers/workspacetables"
 	"github.com/appsyslab/ducklens/handlers/zipuploads"
 )
 
@@ -71,6 +72,11 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Get("/workspaces/{workspace}/storage", workspacestorage.Show).Name("workspaces.storage.show")
 		route.Post("/workspaces/{workspace}/storage/compact", workspacestorage.Compact).Name("workspaces.storage.compact")
 		route.Post("/workspaces/{workspace}/storage/reset", workspacestorage.Reset).Name("workspaces.storage.reset")
+		route.Get("/workspaces/{workspace}/tables", workspacetables.Index).Name("workspaces.tables.index")
+		route.Get("/workspaces/{workspace}/tables/sample", workspacetables.Sample).Name("workspaces.tables.sample")
+		route.Post("/workspaces/{workspace}/tables/summarize", workspacetables.Summarize).Name("workspaces.tables.summarize")
+		route.Delete("/workspaces/{workspace}/tables", workspacetables.Destroy).Name("workspaces.tables.destroy")
+		route.Post("/workspaces/{workspace}/tables/drop", workspacetables.Destroy).Name("workspaces.tables.drop")
 		route.Post("/workspaces/{workspace}/saved-queries", savedqueries.Store).Name("savedqueries.store")
 		route.Delete("/saved-queries/{savedQuery}", savedqueries.Destroy).Name("savedqueries.destroy")
 		route.Post("/workspaces/{workspace}/visualizations", visualizations.Store).Name("visualizations.store")

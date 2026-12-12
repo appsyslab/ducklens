@@ -16,6 +16,7 @@ import (
 type CreateSavedQuery struct {
 	Name               string `json:"name"`
 	SQL                string `json:"sql"`
+	ParamsJSON         string `json:"params_json"`
 	ResultSnapshotJSON string `json:"result_snapshot_json"`
 }
 
@@ -42,11 +43,17 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	paramsJSON := strings.TrimSpace(form.ParamsJSON)
+	if paramsJSON == "" {
+		paramsJSON = "[]"
+	}
+
 	sq := models.SavedQuery{
 		UserID:             user.ID,
 		WorkspaceID:        ws.ID,
 		Name:               strings.TrimSpace(form.Name),
 		SQL:                strings.TrimSpace(form.SQL),
+		ParamsJSON:         paramsJSON,
 		ResultSnapshotJSON: form.ResultSnapshotJSON,
 	}
 	if err := model.Create(r, &sq); err != nil {

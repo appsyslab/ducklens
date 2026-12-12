@@ -14,12 +14,13 @@ import (
 )
 
 type CreateVisualization struct {
-	Name      string `json:"name"`
-	ChartType string `json:"chart_type"`
-	SQL       string `json:"sql"`
-	XColumn   string `json:"x_column"`
-	YColumn   string `json:"y_column"`
-	DataJSON  string `json:"data_json"`
+	Name       string `json:"name"`
+	ChartType  string `json:"chart_type"`
+	SQL        string `json:"sql"`
+	ParamsJSON string `json:"params_json"`
+	XColumn    string `json:"x_column"`
+	YColumn    string `json:"y_column"`
+	DataJSON   string `json:"data_json"`
 }
 
 func (f *CreateVisualization) Rules() validation.Rules {
@@ -51,6 +52,10 @@ func Store(r *web.Request) *web.Response {
 	if strings.TrimSpace(dataJSON) == "" {
 		dataJSON = "[]"
 	}
+	paramsJSON := strings.TrimSpace(form.ParamsJSON)
+	if paramsJSON == "" {
+		paramsJSON = "[]"
+	}
 
 	viz := models.Visualization{
 		UserID:      user.ID,
@@ -58,6 +63,7 @@ func Store(r *web.Request) *web.Response {
 		Name:        strings.TrimSpace(form.Name),
 		ChartType:   form.ChartType,
 		SQL:         strings.TrimSpace(form.SQL),
+		ParamsJSON:  paramsJSON,
 		XColumn:     strings.TrimSpace(form.XColumn),
 		YColumn:     strings.TrimSpace(form.YColumn),
 		DataJSON:    dataJSON,

@@ -21,6 +21,7 @@ type SavedQuery struct {
 	WorkspaceID        int64     `json:"workspace_id"`
 	Name               string    `json:"name"`
 	SQL                string    `json:"sql"`
+	ParamsJSON         string    `json:"params_json"`
 	ResultSnapshotJSON string    `json:"result_snapshot_json"`
 	CreatedAt          time.Time `json:"created_at"`
 	UpdatedAt          time.Time `json:"updated_at"`
@@ -37,6 +38,7 @@ type Visualization struct {
 	Name        string    `json:"name"`
 	ChartType   string    `json:"chart_type"`
 	SQL         string    `json:"sql"`
+	ParamsJSON  string    `json:"params_json"`
 	XColumn     string    `json:"x_column"`
 	YColumn     string    `json:"y_column"`
 	DataJSON    string    `json:"data_json"`

@@ -7,9 +7,11 @@ import {
   Loader2,
   RefreshCw,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { apiFetch } from '../lib/csrf';
-import type { Visualization, Workspace } from '../types';
+import { parseSqlParams, parseStoredParams } from '../lib/sqlParams';
+import type { QueryParam, Visualization, Workspace } from '../types';
+import SqlParamsBar from './SqlParamsBar';
 
 interface ChartPoint {
   label: string;
@@ -148,6 +150,43 @@ export default function DashboardView({
   const [refreshing, setRefreshing] = useState(false);
   const [lastRefreshed, setLastRefreshed] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<number, string>>({});
+  const [dashboardParams, setDashboardParams] = useState<QueryParam[]>([]);
+
+  const aggregatedSql = useMemo(
+    () => visualizations.map((v) => v.sql || '').join('\n'),
+    [visualizations],
+  );
+
+  useEffect(() => {
+    const byName = new Map<string, QueryParam>();
+    for (const viz of visualizations) {
+      const saved = parseStoredParams(viz.params_json);
+      for (const p of saved) {
+        if (!byName.has(p.name)) {
+          byName.set(p.name, { ...p });
+        }
+      }
+      const parsed = parseSqlParams(viz.sql || '');
+      for (const ph of parsed) {
+        if (!byName.has(ph.name)) {
+          byName.set(ph.name, {
+            name: ph.name,
+            type: ph.type,
+            value: '',
+            default: ph.hasDefault ? ph.defaultValue : undefined,
+          });
+        }
+      }
+    }
+
+    setDashboardParams((prev) => {
+      const prevMap = new Map(prev.map((p) => [p.name, p]));
+      return Array.from(byName.values()).map((base) => {
+        const existing = prevMap.get(base.name);
+        return existing ? { ...base, value: existing.value, type: existing.type } : base;
+      });
+    });
+  }, [visualizations]);
 
   async function refreshAll() {
     setRefreshing(true);
@@ -155,7 +194,10 @@ export default function DashboardView({
     const res = await apiFetch<{
       visualizations?: Visualization[];
       errors?: Record<number, string>;
-    }>(`/workspaces/${workspace.id}/dashboard/refresh`, { method: 'POST' });
+    }>(`/workspaces/${workspace.id}/dashboard/refresh`, {
+      method: 'POST',
+      body: JSON.stringify({ params: dashboardParams }),
+    });
     setRefreshing(false);
 
     if (res.ok && res.data.visualizations) {
@@ -199,6 +241,19 @@ export default function DashboardView({
           {refreshing ? 'Refreshing Live...' : 'Refresh All Live'}
         </button>
       </div>
+
+      {/* Dashboard Parameters (when any visualization uses {{param}}) */}
+      {dashboardParams.length > 0 && (
+        <div className="rounded-xl border border-indigo-500/25 overflow-hidden">
+          <SqlParamsBar
+            sql={aggregatedSql}
+            params={dashboardParams}
+            onChange={setDashboardParams}
+            title="Dashboard Parameters"
+            showPreviewToggle={false}
+          />
+        </div>
+      )}
 
       {/* KPI Telemetry Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">

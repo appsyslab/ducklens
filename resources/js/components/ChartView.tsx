@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { BarChart3, BookmarkPlus, LineChart, Trash2, TrendingUp } from 'lucide-react';
 import { apiFetch } from '../lib/csrf';
-import type { QueryResult, Visualization } from '../types';
+import type { QueryParam, QueryResult, Visualization } from '../types';
 
 interface ChartPoint {
   label: string;
@@ -11,6 +11,7 @@ interface ChartPoint {
 interface ChartViewProps {
   workspaceId: number;
   sql: string;
+  sqlParams?: QueryParam[];
   queryResult: QueryResult | null;
   savedVisualizations: Visualization[];
   activeSavedViz: Visualization | null;
@@ -22,6 +23,7 @@ interface ChartViewProps {
 export default function ChartView({
   workspaceId,
   sql,
+  sqlParams,
   queryResult,
   savedVisualizations,
   activeSavedViz,
@@ -95,6 +97,7 @@ export default function ChartView({
           name: vizName.trim(),
           chart_type: chartType,
           sql,
+          params_json: JSON.stringify(sqlParams ?? []),
           x_column: xCol,
           y_column: yCol,
           data_json: JSON.stringify(points),

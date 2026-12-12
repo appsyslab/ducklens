@@ -11,10 +11,15 @@ import (
 	"go.laravel.com/web"
 
 	"github.com/appsyslab/ducklens/actions"
+	"github.com/appsyslab/ducklens/duckengine"
 	"github.com/appsyslab/ducklens/models"
 	"github.com/appsyslab/ducklens/policies"
 	"github.com/appsyslab/ducklens/services"
 )
+
+type RefreshDashboardRequest struct {
+	Params []duckengine.QueryParam `json:"params"`
+}
 
 type chartPoint struct {
 	Label string  `json:"label"`
@@ -47,6 +52,11 @@ func Store(r *web.Request) *web.Response {
 	}
 	sc.WorkspaceID = ws.ID
 
+	var req RefreshDashboardRequest
+	if bound, bindErr := r.Bind[RefreshDashboardRequest](); bindErr == nil {
+		req = bound
+	}
+
 	updated := make([]models.Visualization, 0, len(vizList))
 	errorsMap := make(map[int64]string)
 
@@ -56,7 +66,15 @@ func Store(r *web.Request) *web.Response {
 			continue
 		}
 
-		res, execErr := services.From(r).DuckDB.ExecuteSQL(r, viz.SQL, sc, 100)
+		mergedParams := mergeVisualizationParams(viz.ParamsJSON, req.Params)
+		resolvedSQL, paramErr := duckengine.SubstituteSQLParams(viz.SQL, mergedParams)
+		if paramErr != nil {
+			errorsMap[viz.ID] = paramErr.Error()
+			updated = append(updated, viz)
+			continue
+		}
+
+		res, execErr := services.From(r).DuckDB.ExecuteSQL(r, resolvedSQL, sc, 100)
 		if execErr != nil {
 			errorsMap[viz.ID] = execErr.Error()
 			updated = append(updated, viz)
@@ -98,6 +116,55 @@ func Store(r *web.Request) *web.Response {
 		"visualizations": updated,
 		"errors":         errorsMap,
 	})
+}
+
+func mergeVisualizationParams(savedJSON string, overrides []duckengine.QueryParam) []duckengine.QueryParam {
+	byName := make(map[string]duckengine.QueryParam)
+	order := make([]string, 0)
+
+	if strings.TrimSpace(savedJSON) != "" {
+		var saved []duckengine.QueryParam
+		if err := json.Unmarshal([]byte(savedJSON), &saved); err == nil {
+			for _, p := range saved {
+				name := strings.TrimSpace(p.Name)
+				if name == "" {
+					continue
+				}
+				if _, exists := byName[name]; !exists {
+					order = append(order, name)
+				}
+				byName[name] = p
+			}
+		}
+	}
+
+	for _, p := range overrides {
+		name := strings.TrimSpace(p.Name)
+		if name == "" {
+			continue
+		}
+		if existing, exists := byName[name]; exists {
+			if strings.TrimSpace(p.Type) != "" {
+				existing.Type = p.Type
+			}
+			if p.Value != "" {
+				existing.Value = p.Value
+			}
+			if p.Default != "" {
+				existing.Default = p.Default
+			}
+			byName[name] = existing
+		} else {
+			order = append(order, name)
+			byName[name] = p
+		}
+	}
+
+	out := make([]duckengine.QueryParam, 0, len(order))
+	for _, name := range order {
+		out = append(out, byName[name])
+	}
+	return out
 }
 
 func toFloat64(v any) float64 {

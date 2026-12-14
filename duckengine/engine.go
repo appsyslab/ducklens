@@ -141,11 +141,42 @@ func (e *Engine) registerCancel(queryID string, cancel context.CancelFunc) func(
 }
 
 type SourceOptions struct {
-	Delimiter        string `json:"delimiter,omitempty"`
-	Header           *bool  `json:"header,omitempty"`
-	IgnoreErrors     bool   `json:"ignore_errors,omitempty"`
-	HivePartitioning bool   `json:"hive_partitioning,omitempty"`
-	UnionByName      bool   `json:"union_by_name,omitempty"`
+	Delimiter         string `json:"delimiter,omitempty"`
+	Header            *bool  `json:"header,omitempty"`
+	IgnoreErrors      bool   `json:"ignore_errors,omitempty"`
+	HivePartitioning  bool   `json:"hive_partitioning,omitempty"`
+	UnionByName       bool   `json:"union_by_name,omitempty"`
+	JSONFormat        string `json:"json_format,omitempty"`
+	MaximumObjectSize int64  `json:"maximum_object_size,omitempty"`
+	Sheet             string `json:"sheet,omitempty"`
+	AllVarchar        bool   `json:"all_varchar,omitempty"`
+	ReadOnly          *bool  `json:"read_only,omitempty"`
+}
+
+// IsReadOnly returns whether an attached database source should be mounted
+// read-only. Defaults to true when ReadOnly is unset.
+func (o SourceOptions) IsReadOnly() bool {
+	if o.ReadOnly == nil {
+		return true
+	}
+	return *o.ReadOnly
+}
+
+// IsAttachedDBFormat reports whether format represents an attached database
+// catalog ("duckdb" or "sqlite") rather than a file/table view.
+func IsAttachedDBFormat(format string) bool {
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "duckdb", "sqlite":
+		return true
+	default:
+		return false
+	}
+}
+
+// IsReservedSourceName reports whether name collides with an internal catalog
+// alias such as "ws" (reserved for the active workspace catalog).
+func IsReservedSourceName(name string) bool {
+	return strings.EqualFold(strings.TrimSpace(name), "ws")
 }
 
 type SourceSpec struct {
@@ -667,7 +698,23 @@ func (e *Engine) DescribeSources(ctx context.Context, sc SessionContext) (map[st
 
 	schemaMap := make(map[string][]string, len(sc.Sources))
 	for _, src := range sc.Sources {
-		if !IsValidIdentifier(src.Name) {
+		if !IsValidIdentifier(src.Name) || IsReservedSourceName(src.Name) {
+			continue
+		}
+		if IsAttachedDBFormat(src.Format) {
+			if dbTables, dbErr := queryAttachedDBTablesOnConn(ctx, conn, src.Name); dbErr == nil {
+				for _, tbl := range dbTables {
+					colNames := make([]string, 0, len(tbl.Columns))
+					for _, c := range tbl.Columns {
+						colNames = append(colNames, c.Name)
+					}
+					if tbl.Schema == "" || tbl.Schema == "main" {
+						schemaMap[src.Name+"."+tbl.Name] = colNames
+					} else {
+						schemaMap[src.Name+"."+tbl.Schema+"."+tbl.Name] = colNames
+					}
+				}
+			}
 			continue
 		}
 		rows, err := conn.QueryContext(ctx, fmt.Sprintf(`DESCRIBE SELECT * FROM "%s" LIMIT 0`, src.Name))
@@ -1113,6 +1160,20 @@ func (e *Engine) openSession(ctx context.Context, sc SessionContext, strictUC bo
 		}
 	}
 
+	if needsExcel(sc.Sources) {
+		if err := e.ensureExtension(ctx, conn, "excel"); err != nil {
+			cleanup()
+			return nil, nil, fmt.Errorf("loading DuckDB excel extension: %w", err)
+		}
+	}
+
+	if needsSQLite(sc.Sources) {
+		if err := e.ensureExtension(ctx, conn, "sqlite"); err != nil {
+			cleanup()
+			return nil, nil, fmt.Errorf("loading DuckDB sqlite extension: %w", err)
+		}
+	}
+
 	for _, sec := range sc.Secrets {
 		if err := applyS3Secret(ctx, conn, sec); err != nil {
 			cleanup()
@@ -1128,7 +1189,14 @@ func (e *Engine) openSession(ctx context.Context, sc SessionContext, strictUC bo
 	}
 
 	for _, src := range sc.Sources {
-		if !IsValidIdentifier(src.Name) {
+		if !IsValidIdentifier(src.Name) || IsReservedSourceName(src.Name) {
+			continue
+		}
+		if IsAttachedDBFormat(src.Format) {
+			stmt := buildAttachDBSQL(src)
+			if _, err := conn.ExecContext(ctx, stmt); err != nil {
+				continue
+			}
 			continue
 		}
 		stmt := buildCreateViewSQL(src)
@@ -1254,6 +1322,24 @@ func needsIceberg(sources []SourceSpec) bool {
 	return false
 }
 
+func needsExcel(sources []SourceSpec) bool {
+	for _, s := range sources {
+		if strings.EqualFold(strings.TrimSpace(s.Format), "xlsx") {
+			return true
+		}
+	}
+	return false
+}
+
+func needsSQLite(sources []SourceSpec) bool {
+	for _, s := range sources {
+		if strings.EqualFold(strings.TrimSpace(s.Format), "sqlite") {
+			return true
+		}
+	}
+	return false
+}
+
 func applyS3Secret(ctx context.Context, conn *sql.Conn, sec S3SecretSpec) error {
 	secretName := sanitizeSecretName(sec.Name)
 	parts := []string{"TYPE s3"}
@@ -1311,6 +1397,40 @@ func buildCreateViewSQL(src SourceSpec) string {
 			args = append(args, "union_by_name=true")
 		}
 		fn = fmt.Sprintf("read_csv(%s)", strings.Join(args, ", "))
+	case "json":
+		args := []string{pathLit}
+		switch strings.ToLower(strings.TrimSpace(src.Options.JSONFormat)) {
+		case "auto", "newline_delimited", "array", "unstructured":
+			args = append(args, fmt.Sprintf("format=%s", quoteLiteral(strings.ToLower(strings.TrimSpace(src.Options.JSONFormat)))))
+		}
+		if src.Options.MaximumObjectSize > 0 {
+			args = append(args, fmt.Sprintf("maximum_object_size=%d", src.Options.MaximumObjectSize))
+		}
+		if src.Options.IgnoreErrors {
+			args = append(args, "ignore_errors=true")
+		}
+		if src.Options.HivePartitioning {
+			args = append(args, "hive_partitioning=true")
+		}
+		if src.Options.UnionByName {
+			args = append(args, "union_by_name=true")
+		}
+		fn = fmt.Sprintf("read_json_auto(%s)", strings.Join(args, ", "))
+	case "xlsx":
+		args := []string{pathLit}
+		if strings.TrimSpace(src.Options.Sheet) != "" {
+			args = append(args, fmt.Sprintf("sheet=%s", quoteLiteral(strings.TrimSpace(src.Options.Sheet))))
+		}
+		if src.Options.Header != nil {
+			args = append(args, fmt.Sprintf("header=%t", *src.Options.Header))
+		}
+		if src.Options.AllVarchar {
+			args = append(args, "all_varchar=true")
+		}
+		if src.Options.IgnoreErrors {
+			args = append(args, "ignore_errors=true")
+		}
+		fn = fmt.Sprintf("read_xlsx(%s)", strings.Join(args, ", "))
 	case "delta":
 		fn = fmt.Sprintf("delta_scan(%s)", pathLit)
 	case "iceberg":

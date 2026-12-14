@@ -35,6 +35,7 @@ var registry = []namedType{
 	{"UCTableInfo", reflect.TypeOf(duckengine.UCTableInfo{})},
 	{"ColumnInfo", reflect.TypeOf(duckengine.ColumnInfo{})},
 	{"WorkspaceTableInfo", reflect.TypeOf(duckengine.WorkspaceTableInfo{})},
+	{"AttachedDBTableInfo", reflect.TypeOf(duckengine.AttachedDBTableInfo{})},
 	{"QueryParam", reflect.TypeOf(duckengine.QueryParam{})},
 	{"ProfileNode", reflect.TypeOf(duckengine.ProfileNode{})},
 	{"ProfileBottleneck", reflect.TypeOf(duckengine.ProfileBottleneck{})},
@@ -57,14 +58,15 @@ var registry = []namedType{
 
 // Narrow string-union refinements for fields with known finite values.
 var unionOverrides = map[string]string{
-	"Visualization.chart_type": "'bar' | 'line' | 'area'",
+	"Visualization.chart_type": "'bar' | 'stacked_bar' | 'line' | 'multi_line' | 'area' | 'scatter' | 'kpi'",
 	"DataSource.source_type":   "'local' | 's3'",
-	"DataSource.format":        "'parquet' | 'csv' | 'delta' | 'iceberg'",
+	"DataSource.format":        "'parquet' | 'csv' | 'delta' | 'iceberg' | 'json' | 'xlsx' | 'duckdb' | 'sqlite'",
 	"S3Profile.auth_type":      "'credential_chain' | 'keys' | 'anonymous'",
 	"S3Profile.url_style":      "'vhost' | 'path'",
 	"QueryHistoryItem.status":  "'ok' | 'error'",
 	"StorageStats.mode":        "'local' | 'memory' | (string & {})",
 	"WorkspaceTableInfo.type":  "'TABLE' | 'VIEW'",
+	"AttachedDBTableInfo.type": "'TABLE' | 'VIEW'",
 	"QueryParam.type":          "'string' | 'number' | 'boolean' | 'date' | 'identifier'",
 }
 

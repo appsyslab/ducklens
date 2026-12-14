@@ -23,6 +23,12 @@ func ViewDataSource(source *models.DataSource) auth.Ability[models.User] {
 	}
 }
 
+func UpdateDataSource(source *models.DataSource) auth.Ability[models.User] {
+	return func(_ context.Context, user *models.User) error {
+		return owns(user, source.UserID)
+	}
+}
+
 func DeleteDataSource(source *models.DataSource) auth.Ability[models.User] {
 	return func(_ context.Context, user *models.User) error {
 		return owns(user, source.UserID)
@@ -44,6 +50,12 @@ func DeleteWorkspace(ws *models.Workspace) auth.Ability[models.User] {
 func DeleteSavedQuery(sq *models.SavedQuery) auth.Ability[models.User] {
 	return func(_ context.Context, user *models.User) error {
 		return owns(user, sq.UserID)
+	}
+}
+
+func UpdateVisualization(viz *models.Visualization) auth.Ability[models.User] {
+	return func(_ context.Context, user *models.User) error {
+		return owns(user, viz.UserID)
 	}
 }
 

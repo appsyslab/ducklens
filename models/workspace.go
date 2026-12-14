@@ -42,6 +42,8 @@ type Visualization struct {
 	XColumn     string    `json:"x_column"`
 	YColumn     string    `json:"y_column"`
 	DataJSON    string    `json:"data_json"`
+	ConfigJSON  string    `json:"config_json"`
+	LayoutJSON  string    `json:"layout_json"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }

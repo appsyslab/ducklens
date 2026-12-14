@@ -17,4 +17,5 @@ var All = []db.Migration{
 	{Name: "2026_12_04_000002_create_workspaces_and_assets_tables", Run: createWorkspacesAndAssetsTables},
 	{Name: "2026_12_04_000003_create_notebooks_table", Run: createNotebooksTable},
 	{Name: "2026_12_10_000001_add_params_to_saved_queries_and_visualizations", Run: addParamsToSavedQueriesAndVisualizations},
+	{Name: "2026_12_12_000001_add_config_and_layout_to_visualizations", Run: addConfigAndLayoutToVisualizations},
 }

@@ -11,6 +11,7 @@ import {
   Cloud,
   Code2,
   Cpu,
+  Database,
   Download,
   FileSpreadsheet,
   FolderKanban,
@@ -22,6 +23,7 @@ import {
   LayoutDashboard,
   LineChart,
   Loader2,
+  Lock,
   LogOut,
   Moon,
   Play,
@@ -34,6 +36,7 @@ import {
   Table2,
   Terminal,
   Trash2,
+  Unlock,
   Wand2,
 } from 'lucide-react';
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
@@ -65,6 +68,7 @@ import {
 const SqlEditor = lazy(() => import('../components/SqlEditor'));
 const NotebookView = lazy(() => import('../components/NotebookView'));
 import type {
+  AttachedDBTableInfo,
   CloudContext,
   DataSource,
   Notebook,
@@ -91,9 +95,23 @@ const ROW_LIMIT_PRESETS = [1000, 10000, 50000, 100000] as const;
 
 type ActiveTarget =
   | { kind: 'source'; source: DataSource }
+  | { kind: 'db_table'; source: DataSource; schema: string; table: string }
   | { kind: 'workspace_table'; schema: string; table: string }
   | { kind: 'uc'; conn: UCConnection; schema: string; table: string }
   | { kind: 'sql' };
+
+function isAttachedDBSource(src: DataSource): boolean {
+  return src.format === 'duckdb' || src.format === 'sqlite';
+}
+
+function isSourceReadOnly(src: DataSource): boolean {
+  try {
+    const parsed = JSON.parse(src.options_json || '{}') as { read_only?: boolean };
+    return parsed.read_only !== false;
+  } catch {
+    return true;
+  }
+}
 
 export default function Workbench({
   workspaces: initialWorkspaces,
@@ -142,6 +160,11 @@ export default function Workbench({
 
   const [workspaceTables, setWorkspaceTables] = useState<WorkspaceTableInfo[]>([]);
   const [loadingWorkspaceTables, setLoadingWorkspaceTables] = useState(false);
+
+  const [expandedDBSources, setExpandedDBSources] = useState<Record<number, boolean>>({});
+  const [dbTablesBySource, setDBTablesBySource] = useState<Record<number, AttachedDBTableInfo[]>>({});
+  const [loadingDBTables, setLoadingDBTables] = useState<Record<number, boolean>>({});
+  const [dbTablesError, setDBTablesError] = useState<Record<number, string>>({});
 
   const activeSqlTab = sqlTabs.find((t) => t.id === activeSqlTabId) ?? sqlTabs[0];
   const sql = activeSqlTab?.sql ?? '';
@@ -865,9 +888,126 @@ export default function Workbench({
     }
   }
 
+  async function refreshAttachedDBTables(src: DataSource) {
+    setLoadingDBTables((prev) => ({ ...prev, [src.id]: true }));
+    setDBTablesError((prev) => ({ ...prev, [src.id]: '' }));
+    const res = await apiFetch<{ tables?: AttachedDBTableInfo[]; error?: string }>(
+      `/sources/${src.id}/tables`,
+    );
+    setLoadingDBTables((prev) => ({ ...prev, [src.id]: false }));
+    if (!res.ok || res.data.error) {
+      setDBTablesError((prev) => ({
+        ...prev,
+        [src.id]: res.data.error ?? `Could not list tables in ${src.name}.`,
+      }));
+      return;
+    }
+    setDBTablesBySource((prev) => ({ ...prev, [src.id]: res.data.tables ?? [] }));
+  }
+
+  async function toggleAttachedDB(src: DataSource) {
+    const nextOpen = !expandedDBSources[src.id];
+    setExpandedDBSources((prev) => ({ ...prev, [src.id]: nextOpen }));
+    if (nextOpen && !dbTablesBySource[src.id] && !loadingDBTables[src.id]) {
+      await refreshAttachedDBTables(src);
+    }
+  }
+
+  async function toggleAttachedDBReadOnly(src: DataSource) {
+    const currentRO = isSourceReadOnly(src);
+    setErrorMsg(null);
+    const res = await apiFetch<DataSource & { message?: string; errors?: Record<string, string | string[]> }>(
+      `/sources/${src.id}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ read_only: !currentRO }),
+      },
+    );
+    if (!res.ok) {
+      const firstErr = res.data.errors ? Object.values(res.data.errors)[0] : null;
+      const msg = Array.isArray(firstErr)
+        ? firstErr[0]
+        : firstErr ?? res.data.message ?? 'Could not update database access mode.';
+      setErrorMsg(msg);
+      return;
+    }
+    setSources((prev) => prev.map((s) => (s.id === src.id ? res.data : s)));
+  }
+
+  async function loadAttachedDBTableSample(
+    src: DataSource,
+    tbl: AttachedDBTableInfo,
+    offset = 0,
+  ) {
+    setSampleTarget({ kind: 'db_table', source: src, schema: tbl.schema, table: tbl.name });
+    setSampleOffset(offset);
+    setLoadingSample(true);
+    setErrorMsg(null);
+    setActiveTab('sample');
+
+    const qs = new URLSearchParams({
+      schema: tbl.schema,
+      table: tbl.name,
+      limit: '100',
+      offset: String(offset),
+    });
+    const res = await apiFetch<QueryResult & { error?: string }>(
+      `/sources/${src.id}/tables/sample?${qs.toString()}`,
+    );
+    setLoadingSample(false);
+    if (!res.ok || res.data.error) {
+      setErrorMsg(res.data.error ?? `Could not sample ${src.name}.${tbl.name}.`);
+      return;
+    }
+    setSampleResult(res.data);
+  }
+
+  async function summarizeAttachedDBTable(
+    src: DataSource,
+    tbl: AttachedDBTableInfo,
+    pct = samplePercent,
+  ) {
+    setSummaryTarget({ kind: 'db_table', source: src, schema: tbl.schema, table: tbl.name });
+    setLoadingSummary(true);
+    setErrorMsg(null);
+    setActiveTab('summarize');
+
+    const res = await apiFetch<SummaryResult & { error?: string }>(
+      `/sources/${src.id}/tables/summarize`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          schema: tbl.schema,
+          table: tbl.name,
+          sample_percent: pct,
+        }),
+      },
+    );
+    setLoadingSummary(false);
+    if (!res.ok || res.data.error) {
+      setErrorMsg(res.data.error ?? `Could not summarize ${src.name}.${tbl.name}.`);
+      return;
+    }
+    setSummaryResult(res.data);
+  }
+
+  function insertAttachedDBTableSelect(src: DataSource, tbl: AttachedDBTableInfo) {
+    const ref =
+      tbl.schema && tbl.schema !== 'main'
+        ? `"${src.name}"."${tbl.schema}"."${tbl.name}"`
+        : `"${src.name}"."${tbl.name}"`;
+    setSql(`SELECT *\nFROM ${ref}\nLIMIT 100;`);
+  }
+
   function rerunSummary() {
     if (summaryTarget.kind === 'source') {
       void summarizeSource(summaryTarget.source, samplePercent);
+    } else if (summaryTarget.kind === 'db_table') {
+      void summarizeAttachedDBTable(
+        summaryTarget.source,
+        { schema: summaryTarget.schema, name: summaryTarget.table, type: 'TABLE', columns: [] },
+        samplePercent,
+      );
     } else if (summaryTarget.kind === 'workspace_table') {
       void summarizeWorkspaceTable(
         { schema: summaryTarget.schema, name: summaryTarget.table, type: 'TABLE', columns: [] },
@@ -884,6 +1024,12 @@ export default function Workbench({
     if (!sampleTarget) return;
     if (sampleTarget.kind === 'source') {
       void loadSample(sampleTarget.source, nextOffset);
+    } else if (sampleTarget.kind === 'db_table') {
+      void loadAttachedDBTableSample(
+        sampleTarget.source,
+        { schema: sampleTarget.schema, name: sampleTarget.table, type: 'TABLE', columns: [] },
+        nextOffset,
+      );
     } else if (sampleTarget.kind === 'workspace_table') {
       void loadWorkspaceTableSample(
         { schema: sampleTarget.schema, name: sampleTarget.table, type: 'TABLE', columns: [] },
@@ -902,24 +1048,32 @@ export default function Workbench({
   const sampleLabel =
     sampleTarget?.kind === 'source'
       ? sampleTarget.source.name
-      : sampleTarget?.kind === 'workspace_table'
+      : sampleTarget?.kind === 'db_table'
         ? sampleTarget.schema === 'main'
-          ? sampleTarget.table
-          : `${sampleTarget.schema}.${sampleTarget.table}`
-        : sampleTarget?.kind === 'uc'
-          ? `${sampleTarget.conn.name}.${sampleTarget.schema}.${sampleTarget.table}`
-          : '';
+          ? `${sampleTarget.source.name}.${sampleTarget.table}`
+          : `${sampleTarget.source.name}.${sampleTarget.schema}.${sampleTarget.table}`
+        : sampleTarget?.kind === 'workspace_table'
+          ? sampleTarget.schema === 'main'
+            ? sampleTarget.table
+            : `${sampleTarget.schema}.${sampleTarget.table}`
+          : sampleTarget?.kind === 'uc'
+            ? `${sampleTarget.conn.name}.${sampleTarget.schema}.${sampleTarget.table}`
+            : '';
 
   const summaryLabel =
     summaryTarget.kind === 'source'
       ? summaryTarget.source.name
-      : summaryTarget.kind === 'workspace_table'
+      : summaryTarget.kind === 'db_table'
         ? summaryTarget.schema === 'main'
-          ? summaryTarget.table
-          : `${summaryTarget.schema}.${summaryTarget.table}`
-        : summaryTarget.kind === 'uc'
-          ? `${summaryTarget.conn.name}.${summaryTarget.schema}.${summaryTarget.table}`
-          : 'SQL Query';
+          ? `${summaryTarget.source.name}.${summaryTarget.table}`
+          : `${summaryTarget.source.name}.${summaryTarget.schema}.${summaryTarget.table}`
+        : summaryTarget.kind === 'workspace_table'
+          ? summaryTarget.schema === 'main'
+            ? summaryTarget.table
+            : `${summaryTarget.schema}.${summaryTarget.table}`
+          : summaryTarget.kind === 'uc'
+            ? `${summaryTarget.conn.name}.${summaryTarget.schema}.${summaryTarget.table}`
+            : 'SQL Query';
 
   return (
     <>
@@ -1094,8 +1248,13 @@ export default function Workbench({
                     </div>
                   ) : (
                     sources.map((src) => {
+                      const isDB = isAttachedDBSource(src);
+                      const isRO = isSourceReadOnly(src);
+                      const isExpanded = !!expandedDBSources[src.id];
+                      const dbTables = dbTablesBySource[src.id] ?? [];
                       const isSelected =
-                        sampleTarget?.kind === 'source' && sampleTarget.source.id === src.id;
+                        (sampleTarget?.kind === 'source' && sampleTarget.source.id === src.id) ||
+                        (sampleTarget?.kind === 'db_table' && sampleTarget.source.id === src.id);
                       return (
                         <div
                           key={src.id}
@@ -1108,10 +1267,20 @@ export default function Workbench({
                           <div className="flex items-center justify-between gap-1">
                             <button
                               type="button"
-                              onClick={() => void loadSample(src, 0)}
-                              className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
+                              onClick={() =>
+                                isDB ? void toggleAttachedDB(src) : void loadSample(src, 0)
+                              }
+                              className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer"
                             >
-                              {src.source_type === 's3' ? (
+                              {isDB &&
+                                (isExpanded ? (
+                                  <ChevronDown className="h-3 w-3 shrink-0 text-slate-400" />
+                                ) : (
+                                  <ChevronRight className="h-3 w-3 shrink-0 text-slate-400" />
+                                ))}
+                              {isDB ? (
+                                <Database className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                              ) : src.source_type === 's3' ? (
                                 <Cloud className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
                               ) : (
                                 <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-400" />
@@ -1126,7 +1295,13 @@ export default function Workbench({
                                   ? 'border border-amber-500/35 bg-amber-500/15 text-amber-700 dark:text-amber-300'
                                   : src.format === 'iceberg'
                                     ? 'border border-sky-500/35 bg-sky-500/15 text-sky-700 dark:text-sky-300'
-                                    : 'bg-slate-200/80 dark:bg-white/10 text-slate-600 dark:text-slate-300'
+                                    : isDB
+                                      ? 'border border-emerald-500/35 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                      : src.format === 'xlsx'
+                                        ? 'border border-teal-500/35 bg-teal-500/15 text-teal-700 dark:text-teal-300'
+                                        : src.format === 'json'
+                                          ? 'border border-violet-500/35 bg-violet-500/15 text-violet-700 dark:text-violet-300'
+                                          : 'bg-slate-200/80 dark:bg-white/10 text-slate-600 dark:text-slate-300'
                               }`}
                             >
                               {src.format}
@@ -1140,37 +1315,160 @@ export default function Workbench({
                             {src.path}
                           </p>
 
-                          <div className="mt-2 flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => void loadSample(src, 0)}
-                              className="rounded-md border border-slate-200 dark:border-white/10 bg-white/80 dark:bg-black/30 px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-300 hover:border-cyan-400 hover:text-cyan-600 dark:hover:text-cyan-300 cursor-pointer"
-                            >
-                              Sample
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void summarizeSource(src)}
-                              className="rounded-md border border-slate-200 dark:border-white/10 bg-white/80 dark:bg-black/30 px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-300 hover:border-amber-400 hover:text-amber-600 dark:hover:text-amber-300 cursor-pointer"
-                            >
-                              Summarize
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setSql(`SELECT *\nFROM "${src.name}"\nLIMIT 100;`)}
-                              className="rounded-md border border-slate-200 dark:border-white/10 bg-white/80 dark:bg-black/30 px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-300 hover:border-cyan-400 cursor-pointer"
-                            >
-                              SQL
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void deleteSource(src)}
-                              title="Remove source"
-                              className="ml-auto rounded p-0.5 text-slate-400 hover:text-rose-400 opacity-0 group-hover:opacity-100 transition cursor-pointer"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
-                          </div>
+                          {isDB ? (
+                            <>
+                              <div className="mt-2 flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => void toggleAttachedDB(src)}
+                                  className="rounded-md border border-slate-200 dark:border-white/10 bg-white/80 dark:bg-black/30 px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-300 hover:border-emerald-400 hover:text-emerald-600 dark:hover:text-emerald-300 cursor-pointer"
+                                >
+                                  {isExpanded ? 'Hide Tables' : 'Tables'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void toggleAttachedDBReadOnly(src)}
+                                  title={
+                                    isRO
+                                      ? 'Read-only mode (click to switch to read-write)'
+                                      : 'Read-write mode (click to switch to read-only)'
+                                  }
+                                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium cursor-pointer ${
+                                    isRO
+                                      ? 'border-slate-200 dark:border-white/10 bg-white/80 dark:bg-black/30 text-slate-600 dark:text-slate-300 hover:border-amber-400'
+                                      : 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                  }`}
+                                >
+                                  {isRO ? <Lock className="h-2.5 w-2.5" /> : <Unlock className="h-2.5 w-2.5" />}
+                                  {isRO ? 'RO' : 'RW'}
+                                </button>
+                                {isExpanded && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void refreshAttachedDBTables(src)}
+                                    title="Refresh tables"
+                                    className="rounded p-0.5 text-slate-400 hover:text-cyan-400 cursor-pointer"
+                                  >
+                                    <RefreshCw
+                                      className={`h-3 w-3 ${loadingDBTables[src.id] ? 'animate-spin' : ''}`}
+                                    />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => void deleteSource(src)}
+                                  title="Detach database"
+                                  className="ml-auto rounded p-0.5 text-slate-400 hover:text-rose-400 opacity-0 group-hover:opacity-100 transition cursor-pointer"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              </div>
+
+                              {isExpanded && (
+                                <div className="mt-2 space-y-1 border-l border-emerald-500/25 pl-2">
+                                  {loadingDBTables[src.id] ? (
+                                    <p className="flex items-center gap-1.5 py-1 text-[10px] text-slate-400">
+                                      <Loader2 className="h-3 w-3 animate-spin" />
+                                      Loading schema...
+                                    </p>
+                                  ) : dbTablesError[src.id] ? (
+                                    <p className="py-1 text-[10px] text-rose-400">
+                                      {dbTablesError[src.id]}
+                                    </p>
+                                  ) : dbTables.length === 0 ? (
+                                    <p className="py-1 text-[10px] text-slate-400">
+                                      No tables found in this database.
+                                    </p>
+                                  ) : (
+                                    dbTables.map((tbl) => {
+                                      const tblLabel =
+                                        tbl.schema && tbl.schema !== 'main'
+                                          ? `${tbl.schema}.${tbl.name}`
+                                          : tbl.name;
+                                      return (
+                                        <div
+                                          key={`${tbl.schema}.${tbl.name}`}
+                                          className="rounded-lg border border-slate-200/70 dark:border-white/[0.06] bg-white/60 dark:bg-black/25 px-2 py-1.5"
+                                        >
+                                          <div className="flex items-center justify-between gap-1">
+                                            <span
+                                              className="flex min-w-0 items-center gap-1 font-mono text-[11px] font-medium text-slate-800 dark:text-slate-200 truncate"
+                                              title={`${tblLabel} (${tbl.columns.length} columns)`}
+                                            >
+                                              <Table2 className="h-3 w-3 shrink-0 text-emerald-400" />
+                                              <span className="truncate">{tblLabel}</span>
+                                            </span>
+                                            <span className="shrink-0 font-mono text-[9px] uppercase text-slate-400">
+                                              {tbl.type}
+                                            </span>
+                                          </div>
+                                          <div className="mt-1 flex items-center gap-1">
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                void loadAttachedDBTableSample(src, tbl, 0)
+                                              }
+                                              className="rounded border border-slate-200 dark:border-white/10 px-1.5 py-0.5 text-[9px] font-medium text-slate-600 dark:text-slate-300 hover:border-cyan-400 hover:text-cyan-400 cursor-pointer"
+                                            >
+                                              Sample
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                void summarizeAttachedDBTable(src, tbl)
+                                              }
+                                              className="rounded border border-slate-200 dark:border-white/10 px-1.5 py-0.5 text-[9px] font-medium text-slate-600 dark:text-slate-300 hover:border-amber-400 hover:text-amber-400 cursor-pointer"
+                                            >
+                                              Summarize
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => insertAttachedDBTableSelect(src, tbl)}
+                                              className="rounded border border-slate-200 dark:border-white/10 px-1.5 py-0.5 text-[9px] font-medium text-slate-600 dark:text-slate-300 hover:border-cyan-400 cursor-pointer"
+                                            >
+                                              SQL
+                                            </button>
+                                          </div>
+                                        </div>
+                                      );
+                                    })
+                                  )}
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            <div className="mt-2 flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => void loadSample(src, 0)}
+                                className="rounded-md border border-slate-200 dark:border-white/10 bg-white/80 dark:bg-black/30 px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-300 hover:border-cyan-400 hover:text-cyan-600 dark:hover:text-cyan-300 cursor-pointer"
+                              >
+                                Sample
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void summarizeSource(src)}
+                                className="rounded-md border border-slate-200 dark:border-white/10 bg-white/80 dark:bg-black/30 px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-300 hover:border-amber-400 hover:text-amber-600 dark:hover:text-amber-300 cursor-pointer"
+                              >
+                                Summarize
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setSql(`SELECT *\nFROM "${src.name}"\nLIMIT 100;`)}
+                                className="rounded-md border border-slate-200 dark:border-white/10 bg-white/80 dark:bg-black/30 px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-300 hover:border-cyan-400 cursor-pointer"
+                              >
+                                SQL
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void deleteSource(src)}
+                                title="Remove source"
+                                className="ml-auto rounded p-0.5 text-slate-400 hover:text-rose-400 opacity-0 group-hover:opacity-100 transition cursor-pointer"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            </div>
+                          )}
                         </div>
                       );
                     })

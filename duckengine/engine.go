@@ -34,14 +34,17 @@ const (
 var validIdentRe = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,63}$`)
 
 type Options struct {
-	QueryTimeout   time.Duration
-	MemoryLimit    string
-	TempDir        string
-	MaxTempDirSize string
-	Storage        StorageBackend
-	Telemetry      *telemetry.Recorder
-	SandboxEnabled bool
-	AllowedDirs    []string
+	QueryTimeout       time.Duration
+	MemoryLimit        string
+	TempDir            string
+	MaxTempDirSize     string
+	Storage            StorageBackend
+	Telemetry          *telemetry.Recorder
+	SandboxEnabled     bool
+	AllowedDirs        []string
+	SessionIdleTTL     time.Duration
+	MaxPooledSessions  int
+	DisableSessionPool bool
 }
 
 type Engine struct {
@@ -55,6 +58,7 @@ type Engine struct {
 	AllowedDirs    []string
 	mu             sync.Mutex
 	cancels        map[string]context.CancelFunc
+	pool           *sessionPool
 }
 
 func New(timeout time.Duration) *Engine {
@@ -74,6 +78,10 @@ func NewWithOptions(opts Options) *Engine {
 		allowedDirs = make([]string, len(opts.AllowedDirs))
 		copy(allowedDirs, opts.AllowedDirs)
 	}
+	var pool *sessionPool
+	if !opts.DisableSessionPool {
+		pool = newSessionPool(opts.SessionIdleTTL, opts.MaxPooledSessions)
+	}
 	return &Engine{
 		QueryTimeout:   opts.QueryTimeout,
 		MemoryLimit:    strings.TrimSpace(opts.MemoryLimit),
@@ -84,7 +92,38 @@ func NewWithOptions(opts Options) *Engine {
 		SandboxEnabled: opts.SandboxEnabled,
 		AllowedDirs:    allowedDirs,
 		cancels:        make(map[string]context.CancelFunc),
+		pool:           pool,
 	}
+}
+
+// Close stops the background session reaper and closes all pooled DuckDB sessions.
+func (e *Engine) Close() error {
+	if e != nil && e.pool != nil {
+		e.pool.close()
+	}
+	return nil
+}
+
+// InvalidateWorkspace evicts any pooled DuckDB sessions associated with workspaceID.
+func (e *Engine) InvalidateWorkspace(workspaceID int64) {
+	if e != nil && e.pool != nil {
+		e.pool.invalidateWorkspace(workspaceID)
+	}
+}
+
+// PoolStats returns runtime metrics for the prepared session pool.
+func (e *Engine) PoolStats() SessionPoolStats {
+	if e == nil || e.pool == nil {
+		return SessionPoolStats{}
+	}
+	return e.pool.stats()
+}
+
+func (e *Engine) beginWorkspaceMaintenance(workspaceID int64) func() {
+	if e == nil || e.pool == nil {
+		return func() {}
+	}
+	return e.pool.beginWorkspaceMaintenance(workspaceID)
 }
 
 func (e *Engine) StorageMode() string {
@@ -102,6 +141,8 @@ func (e *Engine) StorageStats(workspaceID int64) (StorageStats, error) {
 }
 
 func (e *Engine) CompactWorkspace(ctx context.Context, workspaceID int64) (StorageStats, error) {
+	done := e.beginWorkspaceMaintenance(workspaceID)
+	defer done()
 	if e.Storage == nil {
 		return (&MemoryStorageBackend{}).Compact(ctx, e, workspaceID)
 	}
@@ -111,6 +152,8 @@ func (e *Engine) CompactWorkspace(ctx context.Context, workspaceID int64) (Stora
 }
 
 func (e *Engine) ResetWorkspace(ctx context.Context, workspaceID int64) (StorageStats, error) {
+	done := e.beginWorkspaceMaintenance(workspaceID)
+	defer done()
 	if e.Storage == nil {
 		return (&MemoryStorageBackend{}).Reset(ctx, workspaceID)
 	}
@@ -118,18 +161,25 @@ func (e *Engine) ResetWorkspace(ctx context.Context, workspaceID int64) (Storage
 }
 
 func (e *Engine) DeleteWorkspaceStorage(workspaceID int64) error {
+	done := e.beginWorkspaceMaintenance(workspaceID)
+	defer done()
 	if e.Storage == nil {
 		return nil
 	}
 	return e.Storage.DeleteWorkspace(workspaceID)
 }
 
-func (e *Engine) CancelQuery(queryID string) bool {
+func cancelKey(userID int64, queryID string) string {
+	return fmt.Sprintf("%d:%s", userID, queryID)
+}
+
+func (e *Engine) CancelQuery(userID int64, queryID string) bool {
 	if queryID == "" {
 		return false
 	}
+	key := cancelKey(userID, queryID)
 	e.mu.Lock()
-	cancel, ok := e.cancels[queryID]
+	cancel, ok := e.cancels[key]
 	e.mu.Unlock()
 	if ok && cancel != nil {
 		cancel()
@@ -138,16 +188,17 @@ func (e *Engine) CancelQuery(queryID string) bool {
 	return false
 }
 
-func (e *Engine) registerCancel(queryID string, cancel context.CancelFunc) func() {
+func (e *Engine) registerCancel(userID int64, queryID string, cancel context.CancelFunc) func() {
 	if queryID == "" {
 		return func() {}
 	}
+	key := cancelKey(userID, queryID)
 	e.mu.Lock()
-	e.cancels[queryID] = cancel
+	e.cancels[key] = cancel
 	e.mu.Unlock()
 	return func() {
 		e.mu.Lock()
-		delete(e.cancels, queryID)
+		delete(e.cancels, key)
 		e.mu.Unlock()
 	}
 }
@@ -221,6 +272,7 @@ type UCSpec struct {
 }
 
 type SessionContext struct {
+	UserID        int64
 	WorkspaceID   int64
 	Sources       []SourceSpec
 	Secrets       []S3SecretSpec
@@ -351,11 +403,12 @@ func (e *Engine) ListUCTables(ctx context.Context, uc UCSpec, secrets []S3Secret
 		UCConnections: []UCSpec{uc},
 	}
 
-	conn, _, closeFn, err := e.openSession(ctx, sc, true)
+	lease, err := e.acquireSession(ctx, sc, sessionOpenOptions{strictUC: true})
 	if err != nil {
 		return nil, err
 	}
-	defer closeFn()
+	defer lease.release()
+	conn := lease.conn
 
 	query := fmt.Sprintf(
 		`SELECT table_schema, table_name, table_type FROM information_schema.tables WHERE table_catalog = %s ORDER BY table_schema, table_name`,
@@ -363,6 +416,7 @@ func (e *Engine) ListUCTables(ctx context.Context, uc UCSpec, secrets []S3Secret
 	)
 	rows, err := conn.QueryContext(ctx, query)
 	if err != nil {
+		lease.taint()
 		return nil, fmt.Errorf("listing Unity Catalog tables: %w", err)
 	}
 	defer rows.Close()
@@ -371,11 +425,13 @@ func (e *Engine) ListUCTables(ctx context.Context, uc UCSpec, secrets []S3Secret
 	for rows.Next() {
 		var t UCTableInfo
 		if err := rows.Scan(&t.Schema, &t.Name, &t.Type); err != nil {
+			lease.taint()
 			return nil, fmt.Errorf("scanning UC table row: %w", err)
 		}
 		tables = append(tables, t)
 	}
 	if err := rows.Err(); err != nil {
+		lease.taint()
 		return nil, fmt.Errorf("iterating UC tables: %w", err)
 	}
 
@@ -471,7 +527,7 @@ func (e *Engine) executeSQLInternal(ctx context.Context, opts ExecuteSQLOptions,
 
 	ctx, cancel := context.WithTimeout(ctx, e.QueryTimeout)
 	defer cancel()
-	unregister := e.registerCancel(opts.QueryID, cancel)
+	unregister := e.registerCancel(sc.UserID, opts.QueryID, cancel)
 	defer unregister()
 
 	var profilePath string
@@ -491,7 +547,7 @@ func (e *Engine) executeSQLInternal(ctx context.Context, opts ExecuteSQLOptions,
 		}
 	}
 
-	conn, warnings, closeFn, err := e.openSessionWithOptions(ctx, sc, sessionOpenOptions{
+	lease, err := e.acquireSession(ctx, sc, sessionOpenOptions{
 		strictUC:         strictUC,
 		profilePath:      profilePath,
 		extraAllowedDirs: extraAllowedDirs,
@@ -501,11 +557,13 @@ func (e *Engine) executeSQLInternal(ctx context.Context, opts ExecuteSQLOptions,
 		span.SetStatus(codes.Error, err.Error())
 		return nil, err
 	}
-	defer closeFn()
+	defer lease.release()
+	conn, warnings := lease.conn, lease.warnings
 
 	start := time.Now()
 	rows, err := conn.QueryContext(ctx, cleaned)
 	if err != nil {
+		lease.taint()
 		dur := time.Since(start).Milliseconds()
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
@@ -515,6 +573,7 @@ func (e *Engine) executeSQLInternal(ctx context.Context, opts ExecuteSQLOptions,
 
 	colTypes, err := rows.ColumnTypes()
 	if err != nil {
+		lease.taint()
 		_ = rows.Close()
 		return nil, fmt.Errorf("reading column types: %w", err)
 	}
@@ -542,6 +601,7 @@ func (e *Engine) executeSQLInternal(ctx context.Context, opts ExecuteSQLOptions,
 			break
 		}
 		if err := rows.Scan(scanPtrs...); err != nil {
+			lease.taint()
 			_ = rows.Close()
 			return nil, fmt.Errorf("scanning row: %w", err)
 		}
@@ -557,6 +617,7 @@ func (e *Engine) executeSQLInternal(ctx context.Context, opts ExecuteSQLOptions,
 	_ = rows.Close()
 
 	if rowsErr != nil {
+		lease.taint()
 		dur := time.Since(start).Milliseconds()
 		span.RecordError(rowsErr)
 		span.SetStatus(codes.Error, rowsErr.Error())
@@ -681,17 +742,19 @@ func (e *Engine) ExportParquet(ctx context.Context, rawSQL string, sc SessionCon
 		extraAllowedDirs = []string{tmpDir}
 	}
 
-	conn, _, closeFn, err := e.openSessionWithOptions(ctx, sc, sessionOpenOptions{
+	lease, err := e.acquireSession(ctx, sc, sessionOpenOptions{
 		extraAllowedDirs: extraAllowedDirs,
 	})
 	if err != nil {
 		return nil, err
 	}
-	defer closeFn()
+	defer lease.release()
+	conn := lease.conn
 
 	outPath := filepath.Join(tmpDir, "export.parquet")
 	stmt := fmt.Sprintf(`COPY (%s) TO %s (FORMAT PARQUET)`, cleaned, quoteLiteral(outPath))
 	if _, err := conn.ExecContext(ctx, stmt); err != nil {
+		lease.taint()
 		return nil, fmt.Errorf("exporting parquet: %w", err)
 	}
 
@@ -716,14 +779,16 @@ func (e *Engine) BrowseS3(ctx context.Context, prefix string, sc SessionContext)
 
 	// Ensure httpfs is loaded even if user hasn't saved an S3 secret yet
 	sc.Sources = append(sc.Sources, SourceSpec{Name: "_s3_probe", Path: pattern, SourceType: "s3", Format: "parquet"})
-	conn, _, closeFn, err := e.openSession(ctx, sc, false)
+	lease, err := e.acquireSession(ctx, sc, sessionOpenOptions{ephemeral: true})
 	if err != nil {
 		return nil, err
 	}
-	defer closeFn()
+	defer lease.release()
+	conn := lease.conn
 
 	rows, err := conn.QueryContext(ctx, fmt.Sprintf(`SELECT file FROM glob(%s) ORDER BY file LIMIT 200`, quoteLiteral(pattern)))
 	if err != nil {
+		lease.taint()
 		return nil, fmt.Errorf("browsing S3 prefix: %w", err)
 	}
 	defer rows.Close()
@@ -732,22 +797,28 @@ func (e *Engine) BrowseS3(ctx context.Context, prefix string, sc SessionContext)
 	for rows.Next() {
 		var f string
 		if err := rows.Scan(&f); err != nil {
+			lease.taint()
 			return nil, err
 		}
 		files = append(files, f)
 	}
-	return files, rows.Err()
+	if err := rows.Err(); err != nil {
+		lease.taint()
+		return nil, err
+	}
+	return files, nil
 }
 
 func (e *Engine) DescribeSources(ctx context.Context, sc SessionContext) (map[string][]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	conn, _, closeFn, err := e.openSession(ctx, sc, false)
+	lease, err := e.acquireSession(ctx, sc, sessionOpenOptions{})
 	if err != nil {
 		return nil, err
 	}
-	defer closeFn()
+	defer lease.release()
+	conn := lease.conn
 
 	schemaMap := make(map[string][]string, len(sc.Sources))
 	for _, src := range sc.Sources {
@@ -835,13 +906,14 @@ func (e *Engine) runSummarize(ctx context.Context, baseSelect string, sc Session
 	ctx, cancel := context.WithTimeout(ctx, e.QueryTimeout)
 	defer cancel()
 
-	conn, warnings, closeFn, err := e.openSession(ctx, sc, strictUC)
+	lease, err := e.acquireSession(ctx, sc, sessionOpenOptions{strictUC: strictUC})
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		return nil, err
 	}
-	defer closeFn()
+	defer lease.release()
+	conn, warnings := lease.conn, lease.warnings
 
 	start := time.Now()
 
@@ -860,7 +932,9 @@ func (e *Engine) runSummarize(ctx context.Context, baseSelect string, sc Session
 	if _, tempErr := conn.ExecContext(ctx, createTempStmt); tempErr == nil {
 		materialized = true
 		defer func() {
-			_, _ = conn.ExecContext(context.Background(), fmt.Sprintf(`DROP TABLE IF EXISTS %s`, tempRel))
+			if _, dropErr := conn.ExecContext(context.Background(), fmt.Sprintf(`DROP TABLE IF EXISTS %s`, tempRel)); dropErr != nil {
+				lease.taint()
+			}
 		}()
 		stmt = fmt.Sprintf(`SUMMARIZE SELECT * FROM %s`, tempRel)
 	} else {
@@ -873,6 +947,7 @@ func (e *Engine) runSummarize(ctx context.Context, baseSelect string, sc Session
 
 	rows, err := conn.QueryContext(ctx, stmt)
 	if err != nil {
+		lease.taint()
 		dur := time.Since(start).Milliseconds()
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
@@ -882,6 +957,7 @@ func (e *Engine) runSummarize(ctx context.Context, baseSelect string, sc Session
 
 	colNames, err := rows.Columns()
 	if err != nil {
+		lease.taint()
 		_ = rows.Close()
 		return nil, fmt.Errorf("reading summarize columns: %w", err)
 	}
@@ -895,6 +971,7 @@ func (e *Engine) runSummarize(ctx context.Context, baseSelect string, sc Session
 	summaryCols := make([]SummaryColumn, 0)
 	for rows.Next() {
 		if err := rows.Scan(scanPtrs...); err != nil {
+			lease.taint()
 			_ = rows.Close()
 			return nil, fmt.Errorf("scanning summarize row: %w", err)
 		}
@@ -923,6 +1000,7 @@ func (e *Engine) runSummarize(ctx context.Context, baseSelect string, sc Session
 	rowsErr := rows.Err()
 	_ = rows.Close()
 	if rowsErr != nil {
+		lease.taint()
 		dur := time.Since(start).Milliseconds()
 		span.RecordError(rowsErr)
 		span.SetStatus(codes.Error, rowsErr.Error())
@@ -1159,33 +1237,60 @@ type sessionOpenOptions struct {
 	strictUC         bool
 	profilePath      string
 	extraAllowedDirs []string
+	ephemeral        bool
 }
 
-func (e *Engine) openSession(ctx context.Context, sc SessionContext, strictUC bool) (*sql.Conn, []SourceWarning, func(), error) {
-	return e.openSessionWithOptions(ctx, sc, sessionOpenOptions{strictUC: strictUC})
+func (e *Engine) acquireSession(ctx context.Context, sc SessionContext, opts sessionOpenOptions) (*sessionLease, error) {
+	if e.pool == nil || sc.WorkspaceID <= 0 || opts.ephemeral || opts.profilePath != "" || len(opts.extraAllowedDirs) > 0 {
+		return e.openEphemeralSession(ctx, sc, opts)
+	}
+	fp := e.sessionFingerprint(sc, opts.strictUC)
+	return e.pool.acquire(ctx, e, sc, opts, fp)
 }
 
-func (e *Engine) openSessionWithOptions(ctx context.Context, sc SessionContext, opts sessionOpenOptions) (*sql.Conn, []SourceWarning, func(), error) {
+func (e *Engine) openEphemeralSession(ctx context.Context, sc SessionContext, opts sessionOpenOptions) (*sessionLease, error) {
+	endMaint := func() {}
+	if sc.WorkspaceID > 0 && e.pool != nil {
+		endMaint = e.pool.beginWorkspaceMaintenance(sc.WorkspaceID)
+	}
+	db, conn, warnings, rel, err := e.buildRawSession(ctx, sc, opts)
+	if err != nil {
+		endMaint()
+		return nil, err
+	}
+	return &sessionLease{
+		conn:     conn,
+		warnings: warnings,
+		done: func(_ bool) {
+			_ = conn.Close()
+			_ = db.Close()
+			rel()
+			endMaint()
+		},
+	}, nil
+}
+
+func (e *Engine) buildRawSession(ctx context.Context, sc SessionContext, opts sessionOpenOptions) (*sql.DB, *sql.Conn, []SourceWarning, func(), error) {
 	release := func() {}
 	if e.Storage != nil {
 		var err error
 		release, err = e.Storage.PrepareSession(sc.WorkspaceID)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 	}
 
 	db, err := sql.Open("duckdb", "")
 	if err != nil {
 		release()
-		return nil, nil, nil, fmt.Errorf("opening duckdb: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("opening duckdb: %w", err)
 	}
 
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		_ = db.Close()
 		release()
-		return nil, nil, nil, fmt.Errorf("acquiring duckdb connection: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("acquiring duckdb connection: %w", err)
 	}
 
 	cleanup := func() {
@@ -1199,56 +1304,56 @@ func (e *Engine) openSessionWithOptions(ctx context.Context, sc SessionContext, 
 	if e.Storage != nil {
 		if err := e.Storage.Attach(ctx, conn, e, sc.WorkspaceID); err != nil {
 			cleanup()
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 	}
 
 	if needsHTTPFS(sc.Sources, sc.Secrets) {
 		if err := e.ensureExtension(ctx, conn, "httpfs"); err != nil {
 			cleanup()
-			return nil, nil, nil, fmt.Errorf("loading DuckDB httpfs extension for S3: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("loading DuckDB httpfs extension for S3: %w", err)
 		}
 	}
 
 	if needsDelta(sc.Sources) {
 		if err := e.ensureExtension(ctx, conn, "delta"); err != nil {
 			cleanup()
-			return nil, nil, nil, fmt.Errorf("loading DuckDB delta extension: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("loading DuckDB delta extension: %w", err)
 		}
 	}
 
 	if needsIceberg(sc.Sources) {
 		if err := e.ensureExtension(ctx, conn, "iceberg"); err != nil {
 			cleanup()
-			return nil, nil, nil, fmt.Errorf("loading DuckDB iceberg extension: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("loading DuckDB iceberg extension: %w", err)
 		}
 	}
 
 	if needsExcel(sc.Sources) {
 		if err := e.ensureExtension(ctx, conn, "excel"); err != nil {
 			cleanup()
-			return nil, nil, nil, fmt.Errorf("loading DuckDB excel extension: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("loading DuckDB excel extension: %w", err)
 		}
 	}
 
 	if needsSQLite(sc.Sources) {
 		if err := e.ensureExtension(ctx, conn, "sqlite"); err != nil {
 			cleanup()
-			return nil, nil, nil, fmt.Errorf("loading DuckDB sqlite extension: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("loading DuckDB sqlite extension: %w", err)
 		}
 	}
 
 	for _, sec := range sc.Secrets {
 		if err := applyS3Secret(ctx, conn, sec); err != nil {
 			cleanup()
-			return nil, nil, nil, fmt.Errorf("applying S3 profile %q: %w", sec.Name, err)
+			return nil, nil, nil, nil, fmt.Errorf("applying S3 profile %q: %w", sec.Name, err)
 		}
 	}
 
 	if len(sc.UCConnections) > 0 {
 		if err := e.attachUCConnections(ctx, conn, sc.UCConnections, opts.strictUC); err != nil {
 			cleanup()
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 	}
 
@@ -1298,11 +1403,11 @@ func (e *Engine) openSessionWithOptions(ctx context.Context, sc SessionContext, 
 	if e.SandboxEnabled {
 		if err := e.applySandboxLockdown(ctx, conn, sc, opts.extraAllowedDirs); err != nil {
 			cleanup()
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 	}
 
-	return conn, warnings, cleanup, nil
+	return db, conn, warnings, release, nil
 }
 
 // EnsureExtension loads a DuckDB extension, installing it first if needed.

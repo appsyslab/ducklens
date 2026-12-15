@@ -1,6 +1,7 @@
 /app
 /node_modules
-/public/build
+/public/build/*
+!/public/build/.gitkeep
 /bootstrap/ssr
 /storage/*.sqlite
 /storage/*.sqlite-*

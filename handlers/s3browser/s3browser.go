@@ -30,6 +30,10 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	if err := services.ValidateObjectStorePrefix(form.Prefix); err != nil {
+		return web.Invalid("prefix", err.Error())
+	}
+
 	sc, err := actions.LoadUserContext(r, user.ID)
 	if err != nil {
 		return web.Fail(err)

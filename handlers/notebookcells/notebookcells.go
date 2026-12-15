@@ -60,7 +60,7 @@ func Store(r *web.Request) *web.Response {
 	if !services.From(r).PyKernel.Enabled() {
 		return web.JSON(map[string]any{
 			"kind":  "error",
-			"error": "Python kernel execution is disabled by server policy (DUCKLENS_ENABLE_PYTHON=false).",
+			"error": "Python kernel execution is disabled by server policy (DUCKLENS_MODE / DUCKLENS_ENABLE_PYTHON).",
 		}).WithStatus(http.StatusForbidden)
 	}
 

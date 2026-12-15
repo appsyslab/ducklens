@@ -562,6 +562,78 @@ func TestLocalFilesPickAndBrowseEndpoints(t *testing.T) {
 	authed.PostJSON("/local-files/browse", map[string]any{"path": escapeLink}).AssertForbidden()
 }
 
+func TestSharedModeSecurityHardening(t *testing.T) {
+	t.Setenv("DUCKLENS_ADMIN_EMAILS", "")
+
+	outsideFile := filepath.Join(t.TempDir(), "host_secret.csv")
+	if err := os.WriteFile(outsideFile, []byte("secret\nclassified-token\n"), 0o644); err != nil {
+		t.Fatalf("write outside file: %v", err)
+	}
+
+	client := tests.New(t, laraveltest.Env(map[string]string{
+		"DUCKLENS_MODE": "shared",
+	}))
+
+	// 1. /register GET & POST return 403 in shared mode by default.
+	client.Get("/register").AssertForbidden()
+	client.Post("/register", url.Values{
+		"name":                  {"Blocked User"},
+		"email":                 {"blocked@example.com"},
+		"password":              {"secret1234"},
+		"password_confirmation": {"secret1234"},
+	}).AssertForbidden()
+
+	user := client.Create(factories.User)
+	authed := client.ActingAs(&user)
+
+	// 2. /admin/observability & /admin/python/install return 403 when DUCKLENS_ADMIN_EMAILS is empty.
+	authed.Get("/admin/observability").AssertForbidden()
+	authed.PostJSON("/admin/python/install", map[string]any{
+		"packages": []string{"requests"},
+	}).AssertForbidden()
+
+	// 3. Even when user IS an admin, /admin/python/install returns 403 because Python is disabled in shared mode.
+	t.Setenv("DUCKLENS_ADMIN_EMAILS", user.Email)
+	authed.Get("/admin/observability").AssertOK()
+	authed.PostJSON("/admin/python/install", map[string]any{
+		"packages": []string{"requests"},
+	}).AssertForbidden()
+	t.Setenv("DUCKLENS_ADMIN_EMAILS", "")
+
+	// 4. /notebooks/run-cell Python cell returns 403 in shared mode.
+	authed.PostJSON("/notebooks/run-cell", map[string]any{
+		"type":   "python",
+		"source": "print('hello')",
+	}).AssertForbidden()
+
+	// 5. /queries/execute blocks host-file reads and disallowed statements.
+	authed.PostJSON("/queries/execute", map[string]any{
+		"sql": "SELECT * FROM read_text('/etc/passwd')",
+	}).AssertStatus(http.StatusUnprocessableEntity)
+
+	authed.PostJSON("/queries/execute", map[string]any{
+		"sql": "SELECT * FROM read_csv('" + strings.ReplaceAll(outsideFile, "'", "''") + "')",
+	}).AssertStatus(http.StatusUnprocessableEntity)
+
+	authed.PostJSON("/queries/execute", map[string]any{
+		"sql": "SET enable_external_access = true",
+	}).AssertStatus(http.StatusUnprocessableEntity)
+
+	// 6. /queries/export blocks host-file reads, while valid SQL export still succeeds.
+	authed.PostJSON("/queries/export", map[string]any{
+		"sql":    "SELECT * FROM read_csv('" + strings.ReplaceAll(outsideFile, "'", "''") + "')",
+		"format": "parquet",
+	}).AssertStatus(http.StatusUnprocessableEntity)
+
+	expRes := authed.PostJSON("/queries/export", map[string]any{
+		"sql":    "SELECT 1 AS id, 'ok' AS status",
+		"format": "parquet",
+	}).AssertOK()
+	if len(expRes.Body) < 4 || expRes.Body[:4] != "PAR1" {
+		t.Fatalf("expected valid PAR1 parquet export in shared mode, got %d bytes", len(expRes.Body))
+	}
+}
+
 func itoa(n int64) string {
 	b, _ := json.Marshal(n)
 	return string(b)

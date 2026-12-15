@@ -9,8 +9,9 @@ interface SiteLayoutProps {
 }
 
 export default function SiteLayout({ children, active }: SiteLayoutProps) {
-  const { props } = usePage<{ auth?: { user?: User } }>();
+  const { props } = usePage<{ auth?: { user?: User }; registrationEnabled?: boolean }>();
   const user = props.auth?.user;
+  const registrationEnabled = props.registrationEnabled !== false;
   const [dark, setDark] = useState(true);
 
   useEffect(() => {
@@ -89,17 +90,19 @@ export default function SiteLayout({ children, active }: SiteLayoutProps) {
               <>
                 <Link
                   href="/login"
-                  className="hidden sm:inline-flex items-center rounded-xl border border-slate-300/80 dark:border-white/15 bg-white/60 dark:bg-white/[0.04] hover:bg-white dark:hover:bg-white/[0.08] px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 transition"
+                  className={`${registrationEnabled ? 'hidden sm:inline-flex' : 'inline-flex'} items-center rounded-xl border border-slate-300/80 dark:border-white/15 bg-white/60 dark:bg-white/[0.04] hover:bg-white dark:hover:bg-white/[0.08] px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 transition`}
                 >
                   Sign In
                 </Link>
-                <Link
-                  href="/register"
-                  className="inline-flex items-center gap-1.5 rounded-xl neon-cyan-btn px-4 py-2 text-xs font-semibold text-slate-950 transition"
-                >
-                  Get Started
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </Link>
+                {registrationEnabled && (
+                  <Link
+                    href="/register"
+                    className="inline-flex items-center gap-1.5 rounded-xl neon-cyan-btn px-4 py-2 text-xs font-semibold text-slate-950 transition"
+                  >
+                    Get Started
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </Link>
+                )}
               </>
             )}
           </div>

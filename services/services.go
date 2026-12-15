@@ -19,10 +19,75 @@ import (
 	"github.com/appsyslab/ducklens/telemetry"
 )
 
+const (
+	ModeLocal  = "local"
+	ModeShared = "shared"
+)
+
+// NormalizeMode normalizes and validates DUCKLENS_MODE ("local" or "shared").
+func NormalizeMode(raw string) (string, error) {
+	mode := strings.ToLower(strings.TrimSpace(raw))
+	switch mode {
+	case "", ModeLocal:
+		return ModeLocal, nil
+	case ModeShared:
+		return ModeShared, nil
+	default:
+		return "", fmt.Errorf("invalid DUCKLENS_MODE %q (expected %q or %q)", raw, ModeLocal, ModeShared)
+	}
+}
+
+// IsLoopbackHost reports whether host is a local loopback address (127.0.0.1, localhost, or ::1).
+func IsLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	h = strings.Trim(h, "[]")
+	switch h {
+	case "127.0.0.1", "localhost", "::1":
+		return true
+	default:
+		return false
+	}
+}
+
+// ApplyLocalBindDefault defaults SERVER_HOST to 127.0.0.1 when running in local mode
+// and SERVER_HOST is not explicitly configured in the environment or .env file.
+func ApplyLocalBindDefault() {
+	env := config.ReadEnv(".")
+	if _, ok := env.Lookup("SERVER_HOST"); ok {
+		return
+	}
+	mode := strings.ToLower(strings.TrimSpace(env.String("DUCKLENS_MODE", ModeLocal)))
+	if mode == "" || mode == ModeLocal {
+		_ = os.Setenv("SERVER_HOST", "127.0.0.1")
+	}
+}
+
+func isNonServeCLI(args []string) bool {
+	if len(args) <= 1 {
+		return false
+	}
+	cmd := strings.TrimSpace(args[1])
+	if cmd == "" || strings.HasPrefix(cmd, "-") || cmd == "serve" {
+		return false
+	}
+	return true
+}
+
 type SecurityPolicy struct {
-	AllowedDirs   []string
-	PythonEnabled bool
-	AdminEmails   []string
+	Mode                string
+	BindHost            string
+	AllowedDirs         []string
+	PythonEnabled       bool
+	AdminEmails         []string
+	RegistrationEnabled bool
+}
+
+func (p SecurityPolicy) IsLoopbackBind() bool {
+	return IsLoopbackHost(p.BindHost)
+}
+
+func (p SecurityPolicy) IsSharedMode() bool {
+	return strings.EqualFold(strings.TrimSpace(p.Mode), ModeShared)
 }
 
 func (p SecurityPolicy) IsAdmin(email string) bool {
@@ -31,7 +96,7 @@ func (p SecurityPolicy) IsAdmin(email string) bool {
 		allowed = parseCSVList(raw)
 	}
 	if len(allowed) == 0 {
-		return true
+		return !p.IsSharedMode() && p.IsLoopbackBind()
 	}
 	normalized := strings.ToLower(strings.TrimSpace(email))
 	if normalized == "" {
@@ -144,7 +209,28 @@ func New(env *config.Env, app *laravel.App) Services {
 
 	storageBackend := buildStorageBackend(env)
 
-	pythonEnabled := env.Bool("DUCKLENS_ENABLE_PYTHON", true)
+	mode := env.Value("DUCKLENS_MODE", ModeLocal, NormalizeMode)
+	appEnv := strings.ToLower(strings.TrimSpace(env.String("APP_ENV", "local")))
+	rawHost, hostSet := env.Lookup("SERVER_HOST")
+	bindHost := strings.TrimSpace(rawHost)
+	if bindHost == "" {
+		if mode == ModeLocal {
+			bindHost = "127.0.0.1"
+		} else {
+			bindHost = "0.0.0.0"
+		}
+	}
+	if mode == ModeLocal && !IsLoopbackHost(bindHost) && !isNonServeCLI(os.Args) {
+		if !(appEnv == "testing" && !hostSet) {
+			_ = env.Value("SERVER_HOST", bindHost, func(raw string) (string, error) {
+				return "", fmt.Errorf("non-loopback SERVER_HOST %q is not allowed when DUCKLENS_MODE=local; bind to 127.0.0.1, localhost, or ::1, or set DUCKLENS_MODE=shared", raw)
+			})
+		}
+	}
+
+	localLoopback := mode == ModeLocal && IsLoopbackHost(bindHost)
+	pythonEnabled := env.Bool("DUCKLENS_ENABLE_PYTHON", localLoopback)
+	registrationEnabled := env.Bool("DUCKLENS_ALLOW_REGISTRATION", mode == ModeLocal)
 	pythonBin := strings.TrimSpace(env.String("DUCKLENS_PYTHON_BIN", ""))
 	pipCfg := pykernel.PipConfig{
 		DefaultPackages: parsePackageList(env.String("DUCKLENS_PYTHON_PACKAGES", "")),
@@ -157,6 +243,7 @@ func New(env *config.Env, app *laravel.App) Services {
 	allowedDirs := parseAllowedDirs(env.String("DUCKLENS_ALLOWED_DIRS", ""))
 	adminEmails := parseCSVList(env.String("DUCKLENS_ADMIN_EMAILS", ""))
 	slowQueryMs := int64(env.Int("DUCKLENS_SLOW_QUERY_MS", 250))
+	sandboxEnabled := mode == ModeShared || len(allowedDirs) > 0
 
 	rec := telemetry.NewRecorderWithEnv(telemetry.EnvConfig{
 		AppName:              env.String("APP_NAME", "DuckLens"),
@@ -181,6 +268,8 @@ func New(env *config.Env, app *laravel.App) Services {
 		MaxTempDirSize: maxTempSize,
 		Storage:        storageBackend,
 		Telemetry:      rec,
+		SandboxEnabled: sandboxEnabled,
+		AllowedDirs:    allowedDirs,
 	})
 	kernelMgr := pykernel.NewManagerWithPython(pythonEnabled, pythonBin)
 	kernelMgr.SetPipConfig(pipCfg)
@@ -191,9 +280,12 @@ func New(env *config.Env, app *laravel.App) Services {
 		PyKernel:  kernelMgr,
 		Telemetry: rec,
 		Security: SecurityPolicy{
-			AllowedDirs:   allowedDirs,
-			PythonEnabled: pythonEnabled,
-			AdminEmails:   adminEmails,
+			Mode:                mode,
+			BindHost:            bindHost,
+			AllowedDirs:         allowedDirs,
+			PythonEnabled:       pythonEnabled,
+			AdminEmails:         adminEmails,
+			RegistrationEnabled: registrationEnabled,
 		},
 	}
 }

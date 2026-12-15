@@ -4,6 +4,8 @@
 
 DuckLens is an open-source visual workbench powered by the native **DuckDB** engine and built with **Laravel for Go (`go.laravel.com`)**, **Inertia.js**, **React**, **TypeScript**, and **Tailwind CSS v4**.
 
+> **Security Warning:** Do not expose DuckLens to untrusted networks. By default, `DUCKLENS_MODE=local` binds strictly to `127.0.0.1` for single-user use. For container or private team deployments, use `DUCKLENS_MODE=shared` (see [SECURITY.md](SECURITY.md) and [Deployment Modes](#deployment-modes-local-vs-shared)).
+
 ## Screenshots
 
 ### Landing & Overview
@@ -88,8 +90,14 @@ docker compose -f deploy/local/docker-compose.local.yml up --build
 
 ```bash
 docker build -t ducklens .
-docker run -p 8002:8002 -v ducklens_storage:/app/storage ducklens
+docker run -p 127.0.0.1:8002:8002 \
+  -v ducklens_storage:/app/storage \
+  -e DUCKLENS_ADMIN_EMAILS="admin@company.com" \
+  -e DUCKLENS_ALLOW_REGISTRATION=true \
+  ducklens
 ```
+
+The Docker image defaults to hardened shared mode (`DUCKLENS_MODE=shared`, `DUCKLENS_ENABLE_PYTHON=false`, `DUCKLENS_ALLOW_REGISTRATION=false`). For initial admin signup, pass `-e DUCKLENS_ALLOW_REGISTRATION=true` alongside `DUCKLENS_ADMIN_EMAILS`, create your admin account, and then restart without `DUCKLENS_ALLOW_REGISTRATION=true`.
 
 The container automatically generates and persists an `APP_KEY` in `/app/storage/.app_key` (for production, pass `-e APP_KEY=...` explicitly), runs migrations, exposes `/up` for health checks, and serves on port `8002`.
 
@@ -124,6 +132,17 @@ docker run -p 8002:8002 \
 
 ## Configuration Reference
 
+### Deployment Modes (`local` vs `shared`)
+
+> **Do not expose DuckLens to untrusted networks.** See [SECURITY.md](SECURITY.md) for the full threat model and hardening checklist.
+
+| Variable | Description | Default |
+| --- | --- | --- |
+| `DUCKLENS_MODE` | Deployment security mode: `local` (single-user loopback) or `shared` (sandboxed DuckDB, closed registration, Python off, explicit admin allowlist) | `local` |
+| `SERVER_HOST` | Bind address (`127.0.0.1` default in `local`; non-loopback binds are refused unless `DUCKLENS_MODE=shared`) | `127.0.0.1` (`local`) / `0.0.0.0` (`shared`) |
+| `DUCKLENS_ALLOW_REGISTRATION` | Enable or disable `/register` self-signup. In `shared` mode, temporarily set `DUCKLENS_ALLOW_REGISTRATION=true` with `DUCKLENS_ADMIN_EMAILS` for initial admin signup, then disable it. | `true` (`local`) / `false` (`shared`) |
+| `DUCKLENS_ALLOWED_DIRS` | Comma-separated local directories permitted for file sources and sandboxed DuckDB reads (also enables DuckDB sandboxing in `local` mode when set) | _(blank)_ |
+
 ### Storage Backend (`DUCKLENS_STORAGE_MODE`)
 
 | Mode | Where Tables Live | Container Disk Protection | Best For |
@@ -149,7 +168,7 @@ Configure in `.env` or container environment variables. Admins can also inspect 
 
 | Variable | Description | Default |
 | --- | --- | --- |
-| `DUCKLENS_ENABLE_PYTHON` | Enable or disable Python notebook cells | `true` |
+| `DUCKLENS_ENABLE_PYTHON` | Enable or disable Python notebook cells (defaults to `true` only in `local` loopback mode; `false` in `shared` or non-loopback deployments) | `true` (`local` loopback) / `false` (`shared`) |
 | `DUCKLENS_PYTHON_BIN` | Explicit path to a Python 3 binary (auto-detects `.venv/bin/python3` if blank) | _(auto)_ |
 | `DUCKLENS_PYTHON_PACKAGES` | Comma- or space-separated default package set | `requests,duckdb,pandas,pyarrow` |
 | `DUCKLENS_PYTHON_ALLOWED_PACKAGES` | Optional allowlist restricting which packages `pip` may install (blank = unrestricted) | _(blank)_ |
@@ -162,7 +181,7 @@ Configure in `.env` or container environment variables. Admins can also inspect 
 
 | Variable | Description | Default |
 | --- | --- | --- |
-| `DUCKLENS_ADMIN_EMAILS` | Comma-separated admin emails allowed to access `/admin/observability` (blank = any signed-in user) | _(blank)_ |
+| `DUCKLENS_ADMIN_EMAILS` | Comma-separated admin emails allowed to access `/admin/observability` (blank allows access **only** in `local` loopback mode; denies all users in `shared` or non-loopback mode) | _(blank)_ |
 | `DUCKLENS_SLOW_QUERY_MS` | Threshold in milliseconds to flag and log slow DuckDB queries | `250` |
 | `OTEL_SDK_DISABLED` | Set to `false` with an OTLP endpoint to export traces | `true` |
 | `OTEL_SERVICE_NAME` | OpenTelemetry service name | `DuckLens` |

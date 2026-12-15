@@ -26,8 +26,9 @@ go build -o app . && ./app migrate --force
 ./app serve`;
 
 export default function Home() {
-  const { props } = usePage<{ auth?: { user?: User } }>();
+  const { props } = usePage<{ auth?: { user?: User }; registrationEnabled?: boolean }>();
   const user = props.auth?.user;
+  const registrationEnabled = props.registrationEnabled !== false;
 
   const [previewTab, setPreviewTab] = useState<'sql' | 'summarize' | 'notebook'>('sql');
   const [copied, setCopied] = useState(false);
@@ -67,10 +68,10 @@ export default function Home() {
 
           <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
             <Link
-              href={user ? '/workbench' : '/register'}
+              href={user ? '/workbench' : registrationEnabled ? '/register' : '/login'}
               className="inline-flex items-center gap-2 rounded-xl neon-cyan-btn px-6 py-3 text-sm font-semibold text-slate-950 transition"
             >
-              {user ? 'Open Workbench' : 'Start Your Workspace'}
+              {user ? 'Open Workbench' : registrationEnabled ? 'Start Your Workspace' : 'Sign In'}
               <ArrowRight className="h-4 w-4" />
             </Link>
             <Link
@@ -435,10 +436,10 @@ export default function Home() {
         </h2>
         <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
           <Link
-            href={user ? '/workbench' : '/register'}
+            href={user ? '/workbench' : registrationEnabled ? '/register' : '/login'}
             className="inline-flex items-center gap-2 rounded-xl neon-cyan-btn px-6 py-3 text-sm font-semibold text-slate-950 transition"
           >
-            {user ? 'Go to Workbench' : 'Start Your Workspace'}
+            {user ? 'Go to Workbench' : registrationEnabled ? 'Start Your Workspace' : 'Sign In'}
             <ArrowRight className="h-4 w-4" />
           </Link>
           <Link

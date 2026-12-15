@@ -1,6 +1,8 @@
 package registrations
 
 import (
+	"net/http"
+
 	"go.laravel.com/auth"
 	"go.laravel.com/hash"
 	"go.laravel.com/inertia"
@@ -10,6 +12,7 @@ import (
 	"go.laravel.com/web"
 
 	"github.com/appsyslab/ducklens/models"
+	"github.com/appsyslab/ducklens/services"
 )
 
 type SignUp struct {
@@ -26,11 +29,23 @@ func (f *SignUp) Rules() validation.Rules {
 	)
 }
 
+func registrationDisabledResponse() *web.Response {
+	return web.JSON(map[string]any{
+		"error": "Account registration is disabled by server policy (DUCKLENS_ALLOW_REGISTRATION=false).",
+	}).WithStatus(http.StatusForbidden)
+}
+
 func Create(r *web.Request) *web.Response {
+	if !services.From(r).Security.RegistrationEnabled {
+		return registrationDisabledResponse()
+	}
 	return inertia.Render("Auth/Register")
 }
 
 func Store(r *web.Request) *web.Response {
+	if !services.From(r).Security.RegistrationEnabled {
+		return registrationDisabledResponse()
+	}
 	form, err := r.Validate[SignUp]()
 	if err != nil {
 		return web.Fail(err)

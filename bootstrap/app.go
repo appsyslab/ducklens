@@ -66,10 +66,19 @@ func Options(packages ...laravel.Package) laravel.Options {
 }
 
 func share(r *web.Request) (inertia.Props, error) {
+	registrationEnabled := true
+	pythonEnabled := true
+	if svc := services.From(r); svc != nil {
+		registrationEnabled = svc.Security.RegistrationEnabled
+		pythonEnabled = svc.Security.PythonEnabled
+	}
+
 	props := inertia.Props{
-		"name":      config.From(r).App.Name,
-		"status":    r.Session().Get("status"),
-		"auth.user": models.CurrentUser(r),
+		"name":                config.From(r).App.Name,
+		"status":              r.Session().Get("status"),
+		"auth.user":           models.CurrentUser(r),
+		"registrationEnabled": registrationEnabled,
+		"pythonEnabled":       pythonEnabled,
 	}
 
 	shareHooksMu.RLock()

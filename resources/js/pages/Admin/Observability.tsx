@@ -37,6 +37,10 @@ const KIND_LABELS: Record<string, { label: string; badge: string }> = {
     label: 'Kernel Restart',
     badge: 'border-cyan-500/40 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300',
   },
+  source_warning: {
+    label: 'Source Warning',
+    badge: 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300',
+  },
 };
 
 function formatUptime(sec: number): string {
@@ -452,6 +456,7 @@ DUCKLENS_SLOW_QUERY_MS=250`}
                 { key: 'slow_query', label: 'Slow Queries' },
                 { key: 'query_error', label: 'Query Errors' },
                 { key: 'extension_error', label: 'Extension Errors' },
+                { key: 'source_warning', label: 'Source Warnings' },
                 { key: 'kernel_restart', label: 'Kernel Restarts' },
               ].map((tab) => (
                 <button

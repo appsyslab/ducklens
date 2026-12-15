@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/appsyslab/ducklens/telemetry"
 )
 
 func TestBuildCreateViewSQLFormats(t *testing.T) {
@@ -458,5 +460,93 @@ func TestSummarizeSQLEnrichedHistogramAndTopValues(t *testing.T) {
 	nestedCol := byName["nested_obj"]
 	if len(nestedCol.Histogram) != 0 || len(nestedCol.TopValues) != 0 {
 		t.Fatalf("expected nested column to skip histogram/top_values, got hist=%d top=%d", len(nestedCol.Histogram), len(nestedCol.TopValues))
+	}
+}
+
+func TestOpenSessionSourceWarningsAndTelemetry(t *testing.T) {
+	tmpDir := t.TempDir()
+	validCSV := filepath.Join(tmpDir, "valid.csv")
+	if err := os.WriteFile(validCSV, []byte("id,label\n1,alpha\n2,beta\n"), 0o644); err != nil {
+		t.Fatalf("writing valid csv: %v", err)
+	}
+	missingCSV := filepath.Join(tmpDir, "deleted.csv")
+	missingDuckDB := filepath.Join(tmpDir, "missing_dir", "missing.duckdb")
+
+	rec := telemetry.NewRecorder("ducklens-test", "testing", 250)
+	eng := NewWithOptions(Options{
+		QueryTimeout: 15 * time.Second,
+		Telemetry:    rec,
+	})
+	ctx := context.Background()
+
+	sc := SessionContext{
+		Sources: []SourceSpec{
+			{Name: "valid_sales", Path: validCSV, SourceType: "local", Format: "csv"},
+			{Name: "bad-ident", Path: validCSV, SourceType: "local", Format: "csv"},
+			{Name: "ws", Path: validCSV, SourceType: "local", Format: "csv"},
+			{Name: "deleted_csv", Path: missingCSV, SourceType: "local", Format: "csv"},
+			{Name: "broken_db", Path: missingDuckDB, SourceType: "local", Format: "duckdb"},
+		},
+	}
+
+	// 1. ExecuteSQL should succeed against the valid source and surface all 4 warnings.
+	res, err := eng.ExecuteSQL(ctx, `SELECT COUNT(*) AS cnt FROM valid_sales`, sc, 100)
+	if err != nil {
+		t.Fatalf("ExecuteSQL failed: %v", err)
+	}
+	if res.RowCount != 1 {
+		t.Fatalf("expected 1 row, got %d", res.RowCount)
+	}
+	if len(res.SourceWarnings) != 4 {
+		t.Fatalf("expected 4 source warnings from ExecuteSQL, got %d: %+v", len(res.SourceWarnings), res.SourceWarnings)
+	}
+
+	warnByName := make(map[string]string, len(res.SourceWarnings))
+	for _, w := range res.SourceWarnings {
+		warnByName[w.Name] = w.Error
+	}
+	if !strings.Contains(warnByName["bad-ident"], "invalid source identifier") {
+		t.Fatalf("expected invalid identifier warning for bad-ident, got %q", warnByName["bad-ident"])
+	}
+	if !strings.Contains(warnByName["ws"], "reserved") {
+		t.Fatalf("expected reserved name warning for ws, got %q", warnByName["ws"])
+	}
+	if warnByName["deleted_csv"] == "" {
+		t.Fatalf("expected non-empty error warning for deleted_csv")
+	}
+	if warnByName["broken_db"] == "" {
+		t.Fatalf("expected non-empty error warning for broken_db")
+	}
+
+	// Verify telemetry recorded the 4 source_warning events.
+	snap := rec.Snapshot(0)
+	var warningEvents []telemetry.TelemetryEvent
+	for _, ev := range snap.Events {
+		if ev.Kind == "source_warning" {
+			warningEvents = append(warningEvents, ev)
+		}
+	}
+	if len(warningEvents) != 4 {
+		t.Fatalf("expected 4 source_warning telemetry events, got %d (%+v)", len(warningEvents), warningEvents)
+	}
+	for _, ev := range warningEvents {
+		if ev.Severity != "warn" {
+			t.Fatalf("expected severity=warn, got %q", ev.Severity)
+		}
+		if ev.Attributes["source"] == "" || ev.Attributes["error"] == "" {
+			t.Fatalf("expected source and error attributes, got %+v", ev.Attributes)
+		}
+	}
+
+	// 2. SummarizeSource should also succeed against the valid source and surface all 4 warnings.
+	sum, err := eng.SummarizeSource(ctx, "valid_sales", sc, 100)
+	if err != nil {
+		t.Fatalf("SummarizeSource failed: %v", err)
+	}
+	if len(sum.Columns) != 2 {
+		t.Fatalf("expected 2 summarized columns, got %d", len(sum.Columns))
+	}
+	if len(sum.SourceWarnings) != 4 {
+		t.Fatalf("expected 4 source warnings from SummarizeSource, got %d: %+v", len(sum.SourceWarnings), sum.SourceWarnings)
 	}
 }

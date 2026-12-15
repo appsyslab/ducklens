@@ -177,6 +177,11 @@ export interface QueryProfile {
   bottlenecks: ProfileBottleneck[];
 }
 
+export interface SourceWarning {
+  name: string;
+  error: string;
+}
+
 export interface QueryResult {
   columns: ColumnInfo[];
   rows: unknown[][];
@@ -184,6 +189,7 @@ export interface QueryResult {
   truncated: boolean;
   duration_ms: number;
   profile?: QueryProfile | null;
+  source_warnings?: SourceWarning[];
 }
 
 export interface HistogramBin {
@@ -220,6 +226,7 @@ export interface SummaryResult {
   columns: SummaryColumn[];
   duration_ms: number;
   sample_percent: number;
+  source_warnings?: SourceWarning[];
 }
 
 export interface StorageStats {

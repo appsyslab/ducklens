@@ -262,6 +262,32 @@ func (r *Recorder) RecordKernelRestart(ctx context.Context, kernelKey string, re
 	})
 }
 
+func (r *Recorder) RecordSourceWarning(ctx context.Context, sourceName, errMsg string) {
+	if r == nil {
+		return
+	}
+	traceID, spanID := extractTraceIDs(ctx)
+
+	slog.WarnContext(ctx, "DuckDB source view setup skipped.",
+		"source", sourceName,
+		"error", errMsg,
+	)
+
+	r.appendEvent(TelemetryEvent{
+		ID:        r.nextID.Add(1),
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+		Kind:      "source_warning",
+		Severity:  "warn",
+		Summary:   "Skipped source \"" + sourceName + "\": " + truncateSQL(errMsg, 140),
+		TraceID:   traceID,
+		SpanID:    spanID,
+		Attributes: map[string]string{
+			"source": sourceName,
+			"error":  truncateSQL(errMsg, 240),
+		},
+	})
+}
+
 func (r *Recorder) ClearEvents() {
 	if r == nil {
 		return

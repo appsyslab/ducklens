@@ -197,7 +197,7 @@ func (e *Engine) ListWorkspaceTables(ctx context.Context, workspaceID int64) ([]
 	ctx, cancel := context.WithTimeout(ctx, e.QueryTimeout)
 	defer cancel()
 
-	conn, closeFn, err := e.openSession(ctx, SessionContext{WorkspaceID: workspaceID}, false)
+	conn, _, closeFn, err := e.openSession(ctx, SessionContext{WorkspaceID: workspaceID}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -296,7 +296,7 @@ func (e *Engine) DropWorkspaceTable(ctx context.Context, workspaceID int64, sche
 	ctx, cancel := context.WithTimeout(ctx, e.QueryTimeout)
 	defer cancel()
 
-	conn, closeFn, err := e.openSession(ctx, SessionContext{WorkspaceID: workspaceID}, false)
+	conn, _, closeFn, err := e.openSession(ctx, SessionContext{WorkspaceID: workspaceID}, false)
 	if err != nil {
 		return err
 	}

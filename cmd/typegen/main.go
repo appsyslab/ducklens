@@ -40,6 +40,7 @@ var registry = []namedType{
 	{"ProfileNode", reflect.TypeOf(duckengine.ProfileNode{})},
 	{"ProfileBottleneck", reflect.TypeOf(duckengine.ProfileBottleneck{})},
 	{"QueryProfile", reflect.TypeOf(duckengine.QueryProfile{})},
+	{"SourceWarning", reflect.TypeOf(duckengine.SourceWarning{})},
 	{"QueryResult", reflect.TypeOf(duckengine.QueryResult{})},
 	{"HistogramBin", reflect.TypeOf(duckengine.HistogramBin{})},
 	{"TopValue", reflect.TypeOf(duckengine.TopValue{})},

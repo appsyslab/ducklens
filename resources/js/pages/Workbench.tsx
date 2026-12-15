@@ -1,6 +1,7 @@
 import { Head, Link, router, usePage } from '@inertiajs/react';
 import {
   Activity,
+  AlertTriangle,
   BarChart3,
   BookOpen,
   Bookmark,
@@ -77,6 +78,7 @@ import type {
   QueryResult,
   S3Profile,
   SavedQuery,
+  SourceWarning,
   SqlTab,
   StorageStats,
   SummaryResult,
@@ -165,6 +167,21 @@ export default function Workbench({
   const [dbTablesBySource, setDBTablesBySource] = useState<Record<number, AttachedDBTableInfo[]>>({});
   const [loadingDBTables, setLoadingDBTables] = useState<Record<number, boolean>>({});
   const [dbTablesError, setDBTablesError] = useState<Record<number, string>>({});
+  const [sourceWarningsByName, setSourceWarningsByName] = useState<Record<string, string>>({});
+
+  function syncSourceWarnings(warnings?: SourceWarning[]) {
+    if (!warnings || warnings.length === 0) {
+      setSourceWarningsByName({});
+      return;
+    }
+    const next: Record<string, string> = {};
+    for (const w of warnings) {
+      if (w.name) {
+        next[w.name] = w.error;
+      }
+    }
+    setSourceWarningsByName(next);
+  }
 
   const activeSqlTab = sqlTabs.find((t) => t.id === activeSqlTabId) ?? sqlTabs[0];
   const sql = activeSqlTab?.sql ?? '';
@@ -246,6 +263,7 @@ export default function Workbench({
     setSummaryResult(null);
     setActiveSavedViz(null);
     setSampleTarget(null);
+    setSourceWarningsByName({});
     setErrorMsg(null);
     void refreshWorkspaceTables(activeWorkspace.id);
   }, [activeWorkspace.id]);
@@ -404,6 +422,7 @@ export default function Workbench({
     }
 
     setQueryResult(res.data.result, targetTabId);
+    syncSourceWarnings(res.data.result.source_warnings);
     if (storageStats?.mode === 'local') {
       void refreshStorageStats();
     }
@@ -446,6 +465,7 @@ export default function Workbench({
       return;
     }
     setSampleResult(res.data);
+    syncSourceWarnings(res.data.source_warnings);
   }
 
   async function summarizeWorkspaceTable(tbl: WorkspaceTableInfo, pct = samplePercent) {
@@ -472,6 +492,7 @@ export default function Workbench({
       return;
     }
     setSummaryResult(res.data);
+    syncSourceWarnings(res.data.source_warnings);
   }
 
   async function dropWorkspaceTable(tbl: WorkspaceTableInfo) {
@@ -681,6 +702,7 @@ export default function Workbench({
     }
 
     setSampleResult(res.data);
+    syncSourceWarnings(res.data.source_warnings);
   }
 
   async function loadUCSample(conn: UCConnection, schema: string, table: string, offset = 0) {
@@ -708,6 +730,7 @@ export default function Workbench({
     }
 
     setSampleResult(res.data);
+    syncSourceWarnings(res.data.source_warnings);
   }
 
   async function summarizeSource(source: DataSource, pct = samplePercent) {
@@ -732,6 +755,7 @@ export default function Workbench({
     }
 
     setSummaryResult(res.data);
+    syncSourceWarnings(res.data.source_warnings);
   }
 
   async function summarizeUCTable(conn: UCConnection, schema: string, table: string, pct = samplePercent) {
@@ -756,6 +780,7 @@ export default function Workbench({
     }
 
     setSummaryResult(res.data);
+    syncSourceWarnings(res.data.source_warnings);
   }
 
   async function summarizeCurrentSQL(pct = samplePercent) {
@@ -783,6 +808,7 @@ export default function Workbench({
     }
 
     setSummaryResult(res.data);
+    syncSourceWarnings(res.data.source_warnings);
   }
 
   async function fetchUCTables(conn: UCConnection) {
@@ -960,6 +986,7 @@ export default function Workbench({
       return;
     }
     setSampleResult(res.data);
+    syncSourceWarnings(res.data.source_warnings);
   }
 
   async function summarizeAttachedDBTable(
@@ -989,6 +1016,7 @@ export default function Workbench({
       return;
     }
     setSummaryResult(res.data);
+    syncSourceWarnings(res.data.source_warnings);
   }
 
   function insertAttachedDBTableSelect(src: DataSource, tbl: AttachedDBTableInfo) {
@@ -1252,6 +1280,7 @@ export default function Workbench({
                       const isRO = isSourceReadOnly(src);
                       const isExpanded = !!expandedDBSources[src.id];
                       const dbTables = dbTablesBySource[src.id] ?? [];
+                      const sourceWarning = sourceWarningsByName[src.name];
                       const isSelected =
                         (sampleTarget?.kind === 'source' && sampleTarget.source.id === src.id) ||
                         (sampleTarget?.kind === 'db_table' && sampleTarget.source.id === src.id);
@@ -1289,6 +1318,14 @@ export default function Workbench({
                                 {src.name}
                               </span>
                             </button>
+                            {sourceWarning && (
+                              <span
+                                title={`Source warning: ${sourceWarning}`}
+                                className="inline-flex shrink-0 items-center gap-0.5 rounded border border-amber-500/40 bg-amber-500/15 px-1 py-0.5 font-mono text-[9px] font-semibold text-amber-700 dark:text-amber-300"
+                              >
+                                <AlertTriangle className="h-2.5 w-2.5 text-amber-500" />
+                              </span>
+                            )}
                             <span
                               className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase ${
                                 src.format === 'delta'
@@ -2367,11 +2404,36 @@ export default function Workbench({
 
               <div className="flex-1 min-h-0">
                 {activeTab === 'results' && (
-                  <DataGrid
-                    columns={queryResult?.columns ?? []}
-                    rows={queryResult?.rows ?? []}
-                    emptyMessage="Run a SQL query (⌘/Ctrl + Enter) to see results here."
-                  />
+                  <div className="flex h-full flex-col">
+                    {queryResult?.source_warnings && queryResult.source_warnings.length > 0 && (
+                      <div className="border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-800 dark:text-amber-200">
+                        <div className="flex items-start gap-2">
+                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="font-semibold">
+                              {queryResult.source_warnings.length === 1
+                                ? '1 workspace source could not be loaded for this session:'
+                                : `${queryResult.source_warnings.length} workspace sources could not be loaded for this session:`}
+                            </p>
+                            <ul className="space-y-0.5 font-mono text-[11px]">
+                              {queryResult.source_warnings.map((w, idx) => (
+                                <li key={`${w.name}-${idx}`} className="truncate" title={`${w.name}: ${w.error}`}>
+                                  <span className="font-semibold">{w.name}</span>: {w.error}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                    <div className="flex-1 min-h-0">
+                      <DataGrid
+                        columns={queryResult?.columns ?? []}
+                        rows={queryResult?.rows ?? []}
+                        emptyMessage="Run a SQL query (⌘/Ctrl + Enter) to see results here."
+                      />
+                    </div>
+                  </div>
                 )}
 
                 {activeTab === 'profile' && (
@@ -2386,15 +2448,40 @@ export default function Workbench({
                 )}
 
                 {activeTab === 'sample' && (
-                  <DataGrid
-                    columns={sampleResult?.columns ?? []}
-                    rows={sampleResult?.rows ?? []}
-                    emptyMessage={
-                      loadingSample
-                        ? 'Streaming sample rows from DuckDB...'
-                        : 'Select any dataset or Unity Catalog table to preview sample rows.'
-                    }
-                  />
+                  <div className="flex h-full flex-col">
+                    {sampleResult?.source_warnings && sampleResult.source_warnings.length > 0 && (
+                      <div className="border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-800 dark:text-amber-200">
+                        <div className="flex items-start gap-2">
+                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="font-semibold">
+                              {sampleResult.source_warnings.length === 1
+                                ? '1 workspace source could not be loaded for this session:'
+                                : `${sampleResult.source_warnings.length} workspace sources could not be loaded for this session:`}
+                            </p>
+                            <ul className="space-y-0.5 font-mono text-[11px]">
+                              {sampleResult.source_warnings.map((w, idx) => (
+                                <li key={`${w.name}-${idx}`} className="truncate" title={`${w.name}: ${w.error}`}>
+                                  <span className="font-semibold">{w.name}</span>: {w.error}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                    <div className="flex-1 min-h-0">
+                      <DataGrid
+                        columns={sampleResult?.columns ?? []}
+                        rows={sampleResult?.rows ?? []}
+                        emptyMessage={
+                          loadingSample
+                            ? 'Streaming sample rows from DuckDB...'
+                            : 'Select any dataset or Unity Catalog table to preview sample rows.'
+                        }
+                      />
+                    </div>
+                  </div>
                 )}
 
                 {activeTab === 'summarize' && (

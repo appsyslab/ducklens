@@ -330,6 +330,29 @@ export default function SummarizeView({
         </div>
       </div>
 
+      {/* Source Warnings Banner */}
+      {!loading && summary?.source_warnings && summary.source_warnings.length > 0 && (
+        <div className="border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-800 dark:text-amber-200">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
+            <div className="min-w-0 space-y-0.5">
+              <p className="font-semibold">
+                {summary.source_warnings.length === 1
+                  ? '1 workspace source could not be loaded for this session:'
+                  : `${summary.source_warnings.length} workspace sources could not be loaded for this session:`}
+              </p>
+              <ul className="space-y-0.5 font-mono text-[11px]">
+                {summary.source_warnings.map((w, idx) => (
+                  <li key={`${w.name}-${idx}`} className="truncate" title={`${w.name}: ${w.error}`}>
+                    <span className="font-semibold">{w.name}</span>: {w.error}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Data-Quality Summary Strip */}
       {!loading && summary && summary.columns.length > 0 && (
         <div className="flex flex-wrap items-center gap-2 border-b border-slate-200/80 dark:border-white/[0.07] bg-white/60 dark:bg-white/[0.015] px-4 py-2 text-[11px]">

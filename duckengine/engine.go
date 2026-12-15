@@ -21,6 +21,7 @@ import (
 	"go.laravel.com/tracing"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/appsyslab/ducklens/telemetry"
 )
@@ -237,13 +238,19 @@ type ColumnInfo struct {
 	Type string `json:"type"`
 }
 
+type SourceWarning struct {
+	Name  string `json:"name"`
+	Error string `json:"error"`
+}
+
 type QueryResult struct {
-	Columns    []ColumnInfo  `json:"columns"`
-	Rows       [][]any       `json:"rows"`
-	RowCount   int           `json:"row_count"`
-	Truncated  bool          `json:"truncated"`
-	DurationMs int64         `json:"duration_ms"`
-	Profile    *QueryProfile `json:"profile,omitempty"`
+	Columns        []ColumnInfo    `json:"columns"`
+	Rows           [][]any         `json:"rows"`
+	RowCount       int             `json:"row_count"`
+	Truncated      bool            `json:"truncated"`
+	DurationMs     int64           `json:"duration_ms"`
+	Profile        *QueryProfile   `json:"profile,omitempty"`
+	SourceWarnings []SourceWarning `json:"source_warnings,omitempty"`
 }
 
 type HistogramBin struct {
@@ -277,9 +284,10 @@ type SummaryColumn struct {
 }
 
 type SummaryResult struct {
-	Columns       []SummaryColumn `json:"columns"`
-	DurationMs    int64           `json:"duration_ms"`
-	SamplePercent int             `json:"sample_percent"`
+	Columns        []SummaryColumn `json:"columns"`
+	DurationMs     int64           `json:"duration_ms"`
+	SamplePercent  int             `json:"sample_percent"`
+	SourceWarnings []SourceWarning `json:"source_warnings,omitempty"`
 }
 
 func IsValidIdentifier(name string) bool {
@@ -343,7 +351,7 @@ func (e *Engine) ListUCTables(ctx context.Context, uc UCSpec, secrets []S3Secret
 		UCConnections: []UCSpec{uc},
 	}
 
-	conn, closeFn, err := e.openSession(ctx, sc, true)
+	conn, _, closeFn, err := e.openSession(ctx, sc, true)
 	if err != nil {
 		return nil, err
 	}
@@ -483,7 +491,7 @@ func (e *Engine) executeSQLInternal(ctx context.Context, opts ExecuteSQLOptions,
 		}
 	}
 
-	conn, closeFn, err := e.openSessionWithOptions(ctx, sc, sessionOpenOptions{
+	conn, warnings, closeFn, err := e.openSessionWithOptions(ctx, sc, sessionOpenOptions{
 		strictUC:         strictUC,
 		profilePath:      profilePath,
 		extraAllowedDirs: extraAllowedDirs,
@@ -579,12 +587,13 @@ func (e *Engine) executeSQLInternal(ctx context.Context, opts ExecuteSQLOptions,
 	e.Telemetry.RecordQuery(ctx, "query", cleaned, dur, len(resultRows), nil)
 
 	return &QueryResult{
-		Columns:    cols,
-		Rows:       resultRows,
-		RowCount:   len(resultRows),
-		Truncated:  truncated,
-		DurationMs: dur,
-		Profile:    profile,
+		Columns:        cols,
+		Rows:           resultRows,
+		RowCount:       len(resultRows),
+		Truncated:      truncated,
+		DurationMs:     dur,
+		Profile:        profile,
+		SourceWarnings: warnings,
 	}, nil
 }
 
@@ -672,7 +681,7 @@ func (e *Engine) ExportParquet(ctx context.Context, rawSQL string, sc SessionCon
 		extraAllowedDirs = []string{tmpDir}
 	}
 
-	conn, closeFn, err := e.openSessionWithOptions(ctx, sc, sessionOpenOptions{
+	conn, _, closeFn, err := e.openSessionWithOptions(ctx, sc, sessionOpenOptions{
 		extraAllowedDirs: extraAllowedDirs,
 	})
 	if err != nil {
@@ -707,7 +716,7 @@ func (e *Engine) BrowseS3(ctx context.Context, prefix string, sc SessionContext)
 
 	// Ensure httpfs is loaded even if user hasn't saved an S3 secret yet
 	sc.Sources = append(sc.Sources, SourceSpec{Name: "_s3_probe", Path: pattern, SourceType: "s3", Format: "parquet"})
-	conn, closeFn, err := e.openSession(ctx, sc, false)
+	conn, _, closeFn, err := e.openSession(ctx, sc, false)
 	if err != nil {
 		return nil, err
 	}
@@ -734,7 +743,7 @@ func (e *Engine) DescribeSources(ctx context.Context, sc SessionContext) (map[st
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	conn, closeFn, err := e.openSession(ctx, sc, false)
+	conn, _, closeFn, err := e.openSession(ctx, sc, false)
 	if err != nil {
 		return nil, err
 	}
@@ -826,7 +835,7 @@ func (e *Engine) runSummarize(ctx context.Context, baseSelect string, sc Session
 	ctx, cancel := context.WithTimeout(ctx, e.QueryTimeout)
 	defer cancel()
 
-	conn, closeFn, err := e.openSession(ctx, sc, strictUC)
+	conn, warnings, closeFn, err := e.openSession(ctx, sc, strictUC)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
@@ -933,9 +942,10 @@ func (e *Engine) runSummarize(ctx context.Context, baseSelect string, sc Session
 	e.Telemetry.RecordQuery(ctx, "summarize", stmt, dur, len(summaryCols), nil)
 
 	return &SummaryResult{
-		Columns:       summaryCols,
-		DurationMs:    dur,
-		SamplePercent: samplePercent,
+		Columns:        summaryCols,
+		DurationMs:     dur,
+		SamplePercent:  samplePercent,
+		SourceWarnings: warnings,
 	}, nil
 }
 
@@ -1151,31 +1161,31 @@ type sessionOpenOptions struct {
 	extraAllowedDirs []string
 }
 
-func (e *Engine) openSession(ctx context.Context, sc SessionContext, strictUC bool) (*sql.Conn, func(), error) {
+func (e *Engine) openSession(ctx context.Context, sc SessionContext, strictUC bool) (*sql.Conn, []SourceWarning, func(), error) {
 	return e.openSessionWithOptions(ctx, sc, sessionOpenOptions{strictUC: strictUC})
 }
 
-func (e *Engine) openSessionWithOptions(ctx context.Context, sc SessionContext, opts sessionOpenOptions) (*sql.Conn, func(), error) {
+func (e *Engine) openSessionWithOptions(ctx context.Context, sc SessionContext, opts sessionOpenOptions) (*sql.Conn, []SourceWarning, func(), error) {
 	release := func() {}
 	if e.Storage != nil {
 		var err error
 		release, err = e.Storage.PrepareSession(sc.WorkspaceID)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
 
 	db, err := sql.Open("duckdb", "")
 	if err != nil {
 		release()
-		return nil, nil, fmt.Errorf("opening duckdb: %w", err)
+		return nil, nil, nil, fmt.Errorf("opening duckdb: %w", err)
 	}
 
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		_ = db.Close()
 		release()
-		return nil, nil, fmt.Errorf("acquiring duckdb connection: %w", err)
+		return nil, nil, nil, fmt.Errorf("acquiring duckdb connection: %w", err)
 	}
 
 	cleanup := func() {
@@ -1189,72 +1199,91 @@ func (e *Engine) openSessionWithOptions(ctx context.Context, sc SessionContext, 
 	if e.Storage != nil {
 		if err := e.Storage.Attach(ctx, conn, e, sc.WorkspaceID); err != nil {
 			cleanup()
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
 
 	if needsHTTPFS(sc.Sources, sc.Secrets) {
 		if err := e.ensureExtension(ctx, conn, "httpfs"); err != nil {
 			cleanup()
-			return nil, nil, fmt.Errorf("loading DuckDB httpfs extension for S3: %w", err)
+			return nil, nil, nil, fmt.Errorf("loading DuckDB httpfs extension for S3: %w", err)
 		}
 	}
 
 	if needsDelta(sc.Sources) {
 		if err := e.ensureExtension(ctx, conn, "delta"); err != nil {
 			cleanup()
-			return nil, nil, fmt.Errorf("loading DuckDB delta extension: %w", err)
+			return nil, nil, nil, fmt.Errorf("loading DuckDB delta extension: %w", err)
 		}
 	}
 
 	if needsIceberg(sc.Sources) {
 		if err := e.ensureExtension(ctx, conn, "iceberg"); err != nil {
 			cleanup()
-			return nil, nil, fmt.Errorf("loading DuckDB iceberg extension: %w", err)
+			return nil, nil, nil, fmt.Errorf("loading DuckDB iceberg extension: %w", err)
 		}
 	}
 
 	if needsExcel(sc.Sources) {
 		if err := e.ensureExtension(ctx, conn, "excel"); err != nil {
 			cleanup()
-			return nil, nil, fmt.Errorf("loading DuckDB excel extension: %w", err)
+			return nil, nil, nil, fmt.Errorf("loading DuckDB excel extension: %w", err)
 		}
 	}
 
 	if needsSQLite(sc.Sources) {
 		if err := e.ensureExtension(ctx, conn, "sqlite"); err != nil {
 			cleanup()
-			return nil, nil, fmt.Errorf("loading DuckDB sqlite extension: %w", err)
+			return nil, nil, nil, fmt.Errorf("loading DuckDB sqlite extension: %w", err)
 		}
 	}
 
 	for _, sec := range sc.Secrets {
 		if err := applyS3Secret(ctx, conn, sec); err != nil {
 			cleanup()
-			return nil, nil, fmt.Errorf("applying S3 profile %q: %w", sec.Name, err)
+			return nil, nil, nil, fmt.Errorf("applying S3 profile %q: %w", sec.Name, err)
 		}
 	}
 
 	if len(sc.UCConnections) > 0 {
 		if err := e.attachUCConnections(ctx, conn, sc.UCConnections, opts.strictUC); err != nil {
 			cleanup()
-			return nil, nil, err
+			return nil, nil, nil, err
+		}
+	}
+
+	var warnings []SourceWarning
+	recordWarning := func(name, reason string) {
+		warnings = append(warnings, SourceWarning{Name: name, Error: reason})
+		e.Telemetry.RecordSourceWarning(ctx, name, reason)
+		if span := trace.SpanFromContext(ctx); span.IsRecording() {
+			span.AddEvent("duckdb.source_warning", trace.WithAttributes(
+				attribute.String("duckdb.source", name),
+				attribute.String("duckdb.warning", reason),
+			))
 		}
 	}
 
 	for _, src := range sc.Sources {
-		if !IsValidIdentifier(src.Name) || IsReservedSourceName(src.Name) {
+		if !IsValidIdentifier(src.Name) {
+			recordWarning(src.Name, fmt.Sprintf("invalid source identifier %q", src.Name))
+			continue
+		}
+		if IsReservedSourceName(src.Name) {
+			recordWarning(src.Name, fmt.Sprintf("source name %q is reserved for the workspace catalog", src.Name))
 			continue
 		}
 		if IsAttachedDBFormat(src.Format) {
 			stmt := buildAttachDBSQL(src)
 			if _, err := conn.ExecContext(ctx, stmt); err != nil {
+				recordWarning(src.Name, err.Error())
 				continue
 			}
 			continue
 		}
 		stmt := buildCreateViewSQL(src)
 		if _, err := conn.ExecContext(ctx, stmt); err != nil {
+			recordWarning(src.Name, err.Error())
 			continue
 		}
 	}
@@ -1269,11 +1298,11 @@ func (e *Engine) openSessionWithOptions(ctx context.Context, sc SessionContext, 
 	if e.SandboxEnabled {
 		if err := e.applySandboxLockdown(ctx, conn, sc, opts.extraAllowedDirs); err != nil {
 			cleanup()
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
 
-	return conn, cleanup, nil
+	return conn, warnings, cleanup, nil
 }
 
 // EnsureExtension loads a DuckDB extension, installing it first if needed.

@@ -29,7 +29,18 @@ interface LocalBrowseEntry {
   size?: number;
 }
 
-type FolderGlobExt = 'auto' | 'parquet' | 'csv' | 'tsv';
+type FolderGlobExt = 'auto' | 'parquet' | 'csv' | 'tsv' | 'json' | 'jsonl';
+
+type SourceFormatOption =
+  | 'auto'
+  | 'parquet'
+  | 'csv'
+  | 'json'
+  | 'xlsx'
+  | 'delta'
+  | 'iceberg'
+  | 'duckdb'
+  | 'sqlite';
 
 export default function AddSourceModal({
   open,
@@ -41,7 +52,7 @@ export default function AddSourceModal({
 }: AddSourceModalProps) {
   const [mode, setMode] = useState<'local' | 's3' | 'zip'>('local');
   const [name, setName] = useState('');
-  const [format, setFormat] = useState<'auto' | 'parquet' | 'csv' | 'delta' | 'iceberg'>('auto');
+  const [format, setFormat] = useState<SourceFormatOption>('auto');
   const [path, setPath] = useState('');
   const [pickedFolder, setPickedFolder] = useState<string | null>(null);
   const [folderGlobExt, setFolderGlobExt] = useState<FolderGlobExt>('auto');
@@ -50,6 +61,10 @@ export default function AddSourceModal({
   const [hivePartitioning, setHivePartitioning] = useState(false);
   const [unionByName, setUnionByName] = useState(false);
   const [ignoreErrors, setIgnoreErrors] = useState(false);
+  const [jsonFormat, setJsonFormat] = useState<'auto' | 'newline_delimited' | 'array' | 'unstructured'>('auto');
+  const [sheet, setSheet] = useState('');
+  const [allVarchar, setAllVarchar] = useState(false);
+  const [readOnly, setReadOnly] = useState(true);
   const [zipFile, setZipFile] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -89,10 +104,14 @@ export default function AddSourceModal({
   function deriveAliasFromPath(filePath: string): string {
     const trimmed = filePath.trim().replace(/[\\/]+$/, '');
     const base = trimmed.split(/[\\/]/).pop() ?? '';
-    const stem = base.replace(/\.(metadata\.json|parquet|csv\.gz|csv|tsv)$/i, '');
+    const stem = base.replace(
+      /\.(metadata\.json|parquet|csv\.gz|csv|tsv|json\.gz|jsonl|ndjson|json|xlsx|duckdb|db|sqlite3|sqlite)$/i,
+      '',
+    );
     let cleaned = stem.replace(/[^a-zA-Z0-9_]+/g, '_').replace(/^_+|_+$/g, '').toLowerCase();
     if (!cleaned) return '';
     if (/^[0-9]/.test(cleaned)) cleaned = `t_${cleaned}`;
+    if (cleaned === 'ws') cleaned = 'ws_db';
     return cleaned.slice(0, 64);
   }
 
@@ -115,8 +134,12 @@ export default function AddSourceModal({
     setPath(nextPath);
     if (ext === 'auto') {
       setFormat('auto');
+    } else if (ext === 'parquet') {
+      setFormat('parquet');
+    } else if (ext === 'json' || ext === 'jsonl') {
+      setFormat('json');
     } else {
-      setFormat(ext === 'parquet' ? 'parquet' : 'csv');
+      setFormat('csv');
     }
     if (!name.trim()) {
       const derived = deriveAliasFromPath(normalized);
@@ -220,12 +243,25 @@ export default function AddSourceModal({
     if (lower.startsWith('s3://')) {
       setMode('s3');
     }
-    if (lower.endsWith('.csv') || lower.endsWith('.csv.gz') || lower.endsWith('.tsv')) {
+    if (lower.endsWith('.metadata.json')) {
+      setFormat('iceberg');
+    } else if (lower.endsWith('.csv') || lower.endsWith('.csv.gz') || lower.endsWith('.tsv')) {
       setFormat('csv');
     } else if (lower.endsWith('.parquet')) {
       setFormat('parquet');
-    } else if (lower.endsWith('.metadata.json')) {
-      setFormat('iceberg');
+    } else if (
+      lower.endsWith('.json.gz') ||
+      lower.endsWith('.jsonl') ||
+      lower.endsWith('.ndjson') ||
+      lower.endsWith('.json')
+    ) {
+      setFormat('json');
+    } else if (lower.endsWith('.xlsx')) {
+      setFormat('xlsx');
+    } else if (lower.endsWith('.duckdb') || lower.endsWith('.db')) {
+      setFormat('duckdb');
+    } else if (lower.endsWith('.sqlite') || lower.endsWith('.sqlite3')) {
+      setFormat('sqlite');
     }
   }
 
@@ -296,6 +332,10 @@ export default function AddSourceModal({
       hive_partitioning: hivePartitioning,
       union_by_name: unionByName,
       ignore_errors: ignoreErrors,
+      json_format: format === 'json' ? jsonFormat : undefined,
+      sheet: format === 'xlsx' && sheet.trim() ? sheet.trim() : undefined,
+      all_varchar: format === 'xlsx' ? allVarchar : undefined,
+      read_only: format === 'duckdb' || format === 'sqlite' ? readOnly : undefined,
     };
 
     const res = await apiFetch<
@@ -474,14 +514,16 @@ export default function AddSourceModal({
               <div className="grid grid-cols-3 gap-3">
                 <div className="col-span-2">
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    View Name (SQL alias)
+                    {format === 'duckdb' || format === 'sqlite'
+                      ? 'Database Alias (SQL catalog name)'
+                      : 'View Name (SQL alias)'}
                   </label>
                   <input
                     type="text"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     required
-                    placeholder="orders"
+                    placeholder={format === 'duckdb' || format === 'sqlite' ? 'analytics_db' : 'orders'}
                     className="w-full rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-3 py-2 font-mono text-xs text-slate-900 dark:text-white focus:outline-none focus:border-cyan-400"
                   />
                 </div>
@@ -492,16 +534,18 @@ export default function AddSourceModal({
                   </label>
                   <select
                     value={format}
-                    onChange={(e) =>
-                      setFormat(e.target.value as 'auto' | 'parquet' | 'csv' | 'delta' | 'iceberg')
-                    }
+                    onChange={(e) => setFormat(e.target.value as SourceFormatOption)}
                     className="w-full rounded-lg border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-3 py-2 text-xs text-slate-900 dark:text-white"
                   >
                     <option value="auto">Auto-detect</option>
                     <option value="parquet">Parquet</option>
                     <option value="csv">CSV / TSV</option>
+                    <option value="json">JSON / NDJSON</option>
+                    <option value="xlsx">Excel (.xlsx)</option>
                     <option value="delta">Delta Lake</option>
                     <option value="iceberg">Apache Iceberg</option>
+                    {mode === 'local' && <option value="duckdb">DuckDB (.duckdb)</option>}
+                    {mode === 'local' && <option value="sqlite">SQLite (.sqlite)</option>}
                   </select>
                 </div>
               </div>
@@ -559,7 +603,7 @@ export default function AddSourceModal({
                     {pickedFolder && (
                       <div className="ml-auto inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-black/30 p-0.5 text-[11px]">
                         <span className="px-1.5 text-slate-500 dark:text-slate-400">File type:</span>
-                        {(['auto', 'parquet', 'csv', 'tsv'] as const).map((ext) => (
+                        {(['auto', 'parquet', 'csv', 'tsv', 'json', 'jsonl'] as const).map((ext) => (
                           <button
                             key={ext}
                             type="button"
@@ -706,56 +750,138 @@ export default function AddSourceModal({
                 </div>
               )}
 
-              {format !== 'delta' && format !== 'iceberg' && (
+              {(format === 'duckdb' || format === 'sqlite') && (
+                <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/50 dark:bg-black/25 p-3 space-y-2">
+                  <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                    Database Attach Options
+                  </p>
+                  <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={readOnly}
+                      onChange={(e) => setReadOnly(e.target.checked)}
+                    />
+                    Open in read-only mode (recommended)
+                  </label>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Query attached tables with <code className="font-mono text-cyan-500">{name || 'alias'}.table_name</code>. Read-write mode requires localhost or <code className="font-mono">DUCKLENS_ALLOW_DB_WRITE=true</code>.
+                  </p>
+                </div>
+              )}
+
+              {format === 'xlsx' && (
                 <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/50 dark:bg-black/25 p-3 space-y-2.5">
                   <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                    Reader Options
+                    Excel Options
                   </p>
+                  <div className="flex items-center gap-2">
+                    <label className="text-xs text-slate-600 dark:text-slate-400">
+                      Sheet name (blank = first sheet):
+                    </label>
+                    <input
+                      type="text"
+                      value={sheet}
+                      onChange={(e) => setSheet(e.target.value)}
+                      placeholder="Sheet1"
+                      className="w-40 rounded border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-2 py-1 font-mono text-xs"
+                    />
+                  </div>
                   <div className="flex flex-wrap gap-4 text-xs text-slate-700 dark:text-slate-300">
                     <label className="flex items-center gap-1.5 cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={hivePartitioning}
-                        onChange={(e) => setHivePartitioning(e.target.checked)}
+                        checked={allVarchar}
+                        onChange={(e) => setAllVarchar(e.target.checked)}
                       />
-                      Hive partitioning
+                      Read all columns as text
                     </label>
                     <label className="flex items-center gap-1.5 cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={unionByName}
-                        onChange={(e) => setUnionByName(e.target.checked)}
+                        checked={ignoreErrors}
+                        onChange={(e) => setIgnoreErrors(e.target.checked)}
                       />
-                      Union by name
+                      Ignore parse errors
                     </label>
-                    {format === 'csv' && (
+                  </div>
+                </div>
+              )}
+
+              {format !== 'delta' &&
+                format !== 'iceberg' &&
+                format !== 'duckdb' &&
+                format !== 'sqlite' &&
+                format !== 'xlsx' && (
+                  <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/50 dark:bg-black/25 p-3 space-y-2.5">
+                    <p className="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                      Reader Options
+                    </p>
+                    <div className="flex flex-wrap gap-4 text-xs text-slate-700 dark:text-slate-300">
                       <label className="flex items-center gap-1.5 cursor-pointer">
                         <input
                           type="checkbox"
-                          checked={ignoreErrors}
-                          onChange={(e) => setIgnoreErrors(e.target.checked)}
+                          checked={hivePartitioning}
+                          onChange={(e) => setHivePartitioning(e.target.checked)}
                         />
-                        Ignore CSV errors
+                        Hive partitioning
                       </label>
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={unionByName}
+                          onChange={(e) => setUnionByName(e.target.checked)}
+                        />
+                        Union by name
+                      </label>
+                      {(format === 'csv' || format === 'json') && (
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={ignoreErrors}
+                            onChange={(e) => setIgnoreErrors(e.target.checked)}
+                          />
+                          Ignore parse errors
+                        </label>
+                      )}
+                    </div>
+                    {format === 'csv' && (
+                      <div className="flex items-center gap-2 pt-1">
+                        <label className="text-xs text-slate-600 dark:text-slate-400">
+                          Delimiter (auto if blank):
+                        </label>
+                        <input
+                          type="text"
+                          value={delimiter}
+                          onChange={(e) => setDelimiter(e.target.value)}
+                          maxLength={2}
+                          placeholder=","
+                          className="w-16 rounded border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-2 py-1 font-mono text-xs"
+                        />
+                      </div>
+                    )}
+                    {format === 'json' && (
+                      <div className="flex items-center gap-2 pt-1">
+                        <label className="text-xs text-slate-600 dark:text-slate-400">
+                          JSON layout:
+                        </label>
+                        <select
+                          value={jsonFormat}
+                          onChange={(e) =>
+                            setJsonFormat(
+                              e.target.value as 'auto' | 'newline_delimited' | 'array' | 'unstructured',
+                            )
+                          }
+                          className="rounded border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-2 py-1 text-xs"
+                        >
+                          <option value="auto">Auto-detect</option>
+                          <option value="newline_delimited">Newline-delimited (NDJSON / JSONL)</option>
+                          <option value="array">JSON array</option>
+                          <option value="unstructured">Unstructured objects</option>
+                        </select>
+                      </div>
                     )}
                   </div>
-                  {format === 'csv' && (
-                    <div className="flex items-center gap-2 pt-1">
-                      <label className="text-xs text-slate-600 dark:text-slate-400">
-                        Delimiter (auto if blank):
-                      </label>
-                      <input
-                        type="text"
-                        value={delimiter}
-                        onChange={(e) => setDelimiter(e.target.value)}
-                        maxLength={2}
-                        placeholder=","
-                        className="w-16 rounded border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-2 py-1 font-mono text-xs"
-                      />
-                    </div>
-                  )}
-                </div>
-              )}
+                )}
 
               {error && (
                 <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-500 dark:text-rose-300">

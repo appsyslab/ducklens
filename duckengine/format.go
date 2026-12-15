@@ -19,8 +19,9 @@ type ZipTableRoot struct {
 }
 
 // DetectLocalFormat inspects a local path (file, directory, or glob) and
-// resolves its DuckDB format ("delta", "iceberg", "parquet", or "csv") along
-// with a normalized path suitable for DuckDB table functions.
+// resolves its DuckDB format ("delta", "iceberg", "parquet", "csv", "json",
+// "xlsx", "duckdb", or "sqlite") along with a normalized path suitable for
+// DuckDB table functions or ATTACH statements.
 func DetectLocalFormat(rawPath string) (string, string, error) {
 	cleaned := strings.TrimSpace(rawPath)
 	if cleaned == "" {
@@ -32,7 +33,7 @@ func DetectLocalFormat(rawPath string) (string, string, error) {
 		if fmtName, ok := formatFromExtension(cleaned); ok {
 			return fmtName, cleaned, nil
 		}
-		return "", "", fmt.Errorf("could not auto-detect format for glob pattern %q; specify parquet or csv explicitly", cleaned)
+		return "", "", fmt.Errorf("could not auto-detect format for glob pattern %q; specify parquet, csv, or json explicitly", cleaned)
 	}
 
 	cleaned = filepath.Clean(cleaned)
@@ -55,7 +56,7 @@ func DetectLocalFormat(rawPath string) (string, string, error) {
 	if err != nil && os.IsNotExist(err) {
 		return "", "", fmt.Errorf("path %q does not exist and format could not be inferred from its extension", cleaned)
 	}
-	return "", "", fmt.Errorf("could not auto-detect format for %q; supported formats are Delta Lake, Apache Iceberg, Parquet, and CSV/TSV", cleaned)
+	return "", "", fmt.Errorf("could not auto-detect format for %q; supported formats are Delta Lake, Apache Iceberg, Parquet, CSV/TSV, JSON/NDJSON, Excel (.xlsx), DuckDB, and SQLite", cleaned)
 }
 
 func detectDirectoryFormat(dir string) (string, string, error) {
@@ -85,13 +86,13 @@ func detectDirectoryFormat(dir string) (string, string, error) {
 		}
 	}
 
-	// 5. Plain directory of Parquet or CSV/TSV files.
+	// 5. Plain directory of Parquet, CSV/TSV, JSON/NDJSON, or Excel files.
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return "", "", fmt.Errorf("reading directory %q: %w", dir, err)
 	}
 
-	var hasParquet, hasCSV, hasTSV, hasCSVGz bool
+	var hasParquet, hasCSV, hasTSV, hasCSVGz, hasJSON, hasJSONL, hasNDJSON, hasJSONGz, hasXLSX bool
 	for _, entry := range entries {
 		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
 			continue
@@ -106,6 +107,18 @@ func detectDirectoryFormat(dir string) (string, string, error) {
 			hasCSV = true
 		case strings.HasSuffix(lower, ".tsv"):
 			hasTSV = true
+		case strings.HasSuffix(lower, ".metadata.json"):
+			// Iceberg metadata JSON is handled above; do not misclassify as generic JSON.
+		case strings.HasSuffix(lower, ".json.gz"):
+			hasJSONGz = true
+		case strings.HasSuffix(lower, ".jsonl"):
+			hasJSONL = true
+		case strings.HasSuffix(lower, ".ndjson"):
+			hasNDJSON = true
+		case strings.HasSuffix(lower, ".json"):
+			hasJSON = true
+		case strings.HasSuffix(lower, ".xlsx"):
+			hasXLSX = true
 		}
 	}
 
@@ -118,8 +131,18 @@ func detectDirectoryFormat(dir string) (string, string, error) {
 		return "csv", filepath.Join(dir, "*.csv.gz"), nil
 	case hasTSV:
 		return "csv", filepath.Join(dir, "*.tsv"), nil
+	case hasJSONL:
+		return "json", filepath.Join(dir, "*.jsonl"), nil
+	case hasNDJSON:
+		return "json", filepath.Join(dir, "*.ndjson"), nil
+	case hasJSON:
+		return "json", filepath.Join(dir, "*.json"), nil
+	case hasJSONGz:
+		return "json", filepath.Join(dir, "*.json.gz"), nil
+	case hasXLSX:
+		return "xlsx", filepath.Join(dir, "*.xlsx"), nil
 	default:
-		return "", "", fmt.Errorf("directory %q does not contain a Delta Lake table (_delta_log/), Apache Iceberg table (metadata/), Parquet, or CSV/TSV files", dir)
+		return "", "", fmt.Errorf("directory %q does not contain a Delta Lake table (_delta_log/), Apache Iceberg table (metadata/), Parquet, CSV/TSV, JSON/NDJSON, or Excel files", dir)
 	}
 }
 
@@ -245,6 +268,14 @@ func formatFromExtension(p string) (string, bool) {
 		return "parquet", true
 	case strings.HasSuffix(lower, ".csv"), strings.HasSuffix(lower, ".tsv"), strings.HasSuffix(lower, ".csv.gz"):
 		return "csv", true
+	case strings.HasSuffix(lower, ".json.gz"), strings.HasSuffix(lower, ".jsonl"), strings.HasSuffix(lower, ".ndjson"), strings.HasSuffix(lower, ".json"):
+		return "json", true
+	case strings.HasSuffix(lower, ".xlsx"):
+		return "xlsx", true
+	case strings.HasSuffix(lower, ".duckdb"), strings.HasSuffix(lower, ".db"):
+		return "duckdb", true
+	case strings.HasSuffix(lower, ".sqlite"), strings.HasSuffix(lower, ".sqlite3"):
+		return "sqlite", true
 	default:
 		return "", false
 	}

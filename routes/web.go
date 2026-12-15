@@ -8,6 +8,7 @@ import (
 
 	"github.com/appsyslab/ducklens/handlers/dashboards"
 	"github.com/appsyslab/ducklens/handlers/datasources"
+	"github.com/appsyslab/ducklens/handlers/dbtables"
 	"github.com/appsyslab/ducklens/handlers/filedialogs"
 	"github.com/appsyslab/ducklens/handlers/kernelrestarts"
 	"github.com/appsyslab/ducklens/handlers/notebookcells"
@@ -61,9 +62,13 @@ func Web(route *routing.Router, cfg *config.Config) {
 
 		route.Post("/sources", datasources.Store).Name("sources.store")
 		route.Post("/sources/upload-zip", zipuploads.Store).Limits(web.Limits{Uploads: 128 << 20}).Name("sources.uploadzip")
+		route.Patch("/sources/{source}", datasources.Update).Name("sources.update")
 		route.Delete("/sources/{source}", datasources.Destroy).Name("sources.destroy")
 		route.Get("/sources/{source}/sample", samples.Show).Name("sources.sample")
 		route.Post("/sources/{source}/summarize", summaries.Store).Name("sources.summarize")
+		route.Get("/sources/{source}/tables", dbtables.Index).Name("sources.tables.index")
+		route.Get("/sources/{source}/tables/sample", dbtables.Sample).Name("sources.tables.sample")
+		route.Post("/sources/{source}/tables/summarize", dbtables.Summarize).Name("sources.tables.summarize")
 		route.Post("/local-files/pick", filedialogs.Store).Name("localfiles.pick")
 		route.Post("/local-files/browse", filedialogs.Browse).Name("localfiles.browse")
 
@@ -80,8 +85,10 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Post("/workspaces/{workspace}/saved-queries", savedqueries.Store).Name("savedqueries.store")
 		route.Delete("/saved-queries/{savedQuery}", savedqueries.Destroy).Name("savedqueries.destroy")
 		route.Post("/workspaces/{workspace}/visualizations", visualizations.Store).Name("visualizations.store")
+		route.Patch("/visualizations/{visualization}", visualizations.Update).Name("visualizations.update")
 		route.Delete("/visualizations/{visualization}", visualizations.Destroy).Name("visualizations.destroy")
 		route.Post("/workspaces/{workspace}/dashboard/refresh", dashboards.Store).Name("dashboards.refresh")
+		route.Put("/workspaces/{workspace}/dashboard/layout", dashboards.UpdateLayout).Name("dashboards.layout")
 
 		route.Post("/workspaces/{workspace}/notebooks", notebooks.Store).Name("notebooks.store")
 		route.Put("/notebooks/{notebook}", notebooks.Update).Name("notebooks.update")

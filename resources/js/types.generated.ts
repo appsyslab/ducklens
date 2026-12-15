@@ -36,12 +36,14 @@ export interface Visualization {
   user_id: number;
   workspace_id: number;
   name: string;
-  chart_type: 'bar' | 'line' | 'area';
+  chart_type: 'bar' | 'stacked_bar' | 'line' | 'multi_line' | 'area' | 'scatter' | 'kpi';
   sql: string;
   params_json: string;
   x_column: string;
   y_column: string;
   data_json: string;
+  config_json: string;
+  layout_json: string;
   created_at: string;
   updated_at: string;
 }
@@ -63,7 +65,7 @@ export interface DataSource {
   name: string;
   path: string;
   source_type: 'local' | 's3';
-  format: 'parquet' | 'csv' | 'delta' | 'iceberg';
+  format: 'parquet' | 'csv' | 'delta' | 'iceberg' | 'json' | 'xlsx' | 'duckdb' | 'sqlite';
   s3_profile_id: number | null;
   options_json: string;
   created_at: string;
@@ -121,6 +123,14 @@ export interface ColumnInfo {
 }
 
 export interface WorkspaceTableInfo {
+  schema: string;
+  name: string;
+  type: 'TABLE' | 'VIEW';
+  row_count?: number | null;
+  columns: ColumnInfo[];
+}
+
+export interface AttachedDBTableInfo {
   schema: string;
   name: string;
   type: 'TABLE' | 'VIEW';

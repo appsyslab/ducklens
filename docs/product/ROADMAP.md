@@ -48,12 +48,12 @@
 ## Mid-Term — `v0.4.0` (Format, Catalog & Chart Expansion)
 *Focus: Broader local/lakehouse format coverage and richer visual exploration.*
 
-- [ ] **Expanded File & Table Formats:**
+- [x] **Expanded File & Table Formats:**
   - First-class support for **JSON / NDJSON**, **Excel (`.xlsx`)** via DuckDB `spatial`/`excel`, **Apache Iceberg**, and standalone **Delta Lake** paths (without requiring Unity Catalog).
   - Direct attach & schema browser for existing local `.duckdb` and `.sqlite` database files (read-only or read-write toggle).
 - [x] **Workspace Table Catalog Browser:**
   - Dedicated sidebar section listing persistent tables/views created in `ws_<id>.duckdb` (via `CREATE TABLE`) with row counts, column types, and quick `Sample` / `Summarize` / `Drop` actions.
-- [ ] **Expanded Visualizations:**
+- [x] **Expanded Visualizations:**
   - Scatter plots, stacked bars, multi-series line charts, KPI stat cards, and PNG/SVG chart export.
   - Drag-and-drop dashboard grid layout and cross-filtering.
 - [x] **SQL Snippets & Parameterized Queries:**

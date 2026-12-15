@@ -2,20 +2,34 @@ import {
   BookOpen,
   Bookmark,
   Database,
+  Download,
+  Filter,
+  GripVertical,
+  Image as ImageIcon,
   LayoutDashboard,
   LineChart,
   Loader2,
+  Maximize2,
+  Minimize2,
   RefreshCw,
+  X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { exportSvgElementAsPng, exportSvgElementAsSvg } from '../lib/chartExport';
 import { apiFetch } from '../lib/csrf';
 import { parseSqlParams, parseStoredParams } from '../lib/sqlParams';
 import type { QueryParam, Visualization, Workspace } from '../types';
+import ChartRenderer, { parseChartData } from './ChartRenderer';
 import SqlParamsBar from './SqlParamsBar';
 
-interface ChartPoint {
-  label: string;
-  value: number;
+interface CrossFilter {
+  column: string;
+  value: string;
+}
+
+interface VizLayout {
+  order: number;
+  col_span: number;
 }
 
 interface DashboardViewProps {
@@ -31,113 +45,19 @@ interface DashboardViewProps {
   onOpenVisualization: (viz: Visualization) => void;
 }
 
-function MiniChart({ viz }: { viz: Visualization }) {
-  let points: ChartPoint[] = [];
+function parseVizLayout(raw: string | undefined, fallbackOrder: number): VizLayout {
+  if (!raw || !raw.trim()) {
+    return { order: fallbackOrder, col_span: 1 };
+  }
   try {
-    points = JSON.parse(viz.data_json) as ChartPoint[];
+    const parsed = JSON.parse(raw) as { order?: number; col_span?: number };
+    return {
+      order: typeof parsed.order === 'number' ? parsed.order : fallbackOrder,
+      col_span: parsed.col_span === 2 ? 2 : 1,
+    };
   } catch {
-    points = [];
+    return { order: fallbackOrder, col_span: 1 };
   }
-
-  if (points.length === 0) {
-    return (
-      <div className="flex h-40 items-center justify-center text-xs text-slate-400">
-        No data points — click Refresh All Live.
-      </div>
-    );
-  }
-
-  const maxVal = Math.max(...points.map((p) => p.value), 1);
-  const minVal = Math.min(...points.map((p) => p.value), 0);
-  const range = Math.max(maxVal - minVal, 1);
-
-  const width = 420;
-  const height = 160;
-  const padL = 42;
-  const padR = 12;
-  const padT = 12;
-  const padB = 28;
-  const innerW = width - padL - padR;
-  const innerH = height - padT - padB;
-
-  const poly = points
-    .map((p, i) => {
-      const x = padL + (points.length === 1 ? innerW / 2 : (i / (points.length - 1)) * innerW);
-      const y = padT + innerH - ((p.value - minVal) / range) * innerH;
-      return `${x},${y}`;
-    })
-    .join(' ');
-
-  return (
-    <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-40">
-      <defs>
-        <linearGradient id={`dashBar-${viz.id}`} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#22d3ee" stopOpacity="0.95" />
-          <stop offset="100%" stopColor="#6366f1" stopOpacity="0.45" />
-        </linearGradient>
-        <linearGradient id={`dashArea-${viz.id}`} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#22d3ee" stopOpacity="0.35" />
-          <stop offset="100%" stopColor="#22d3ee" stopOpacity="0.02" />
-        </linearGradient>
-      </defs>
-
-      {[0, 0.5, 1].map((f) => {
-        const y = padT + innerH - f * innerH;
-        const tv = minVal + f * range;
-        return (
-          <g key={f}>
-            <line x1={padL} x2={width - padR} y1={y} y2={y} stroke="currentColor" strokeOpacity="0.08" />
-            <text x={padL - 6} y={y + 3} textAnchor="end" className="fill-slate-400 font-mono text-[8px]">
-              {tv >= 1000 ? `${(tv / 1000).toFixed(1)}k` : tv.toFixed(0)}
-            </text>
-          </g>
-        );
-      })}
-
-      {viz.chart_type === 'bar' &&
-        points.map((p, i) => {
-          const slot = innerW / points.length;
-          const bw = Math.max(6, Math.min(30, slot * 0.65));
-          const x = padL + i * slot + (slot - bw) / 2;
-          const h = Math.max(2, ((p.value - minVal) / range) * innerH);
-          const y = padT + innerH - h;
-          return (
-            <g key={i}>
-              <rect x={x} y={y} width={bw} height={h} rx={3} fill={`url(#dashBar-${viz.id})`}>
-                <title>{`${p.label}: ${p.value}`}</title>
-              </rect>
-              {points.length <= 10 && (
-                <text x={x + bw / 2} y={height - 8} textAnchor="middle" className="fill-slate-400 font-mono text-[8px]">
-                  {p.label.slice(0, 8)}
-                </text>
-              )}
-            </g>
-          );
-        })}
-
-      {viz.chart_type === 'area' && points.length > 1 && (
-        <polygon
-          points={`${padL},${padT + innerH} ${poly} ${width - padR},${padT + innerH}`}
-          fill={`url(#dashArea-${viz.id})`}
-        />
-      )}
-
-      {(viz.chart_type === 'line' || viz.chart_type === 'area') && (
-        <>
-          <polyline fill="none" stroke="#22d3ee" strokeWidth="2" points={poly} />
-          {points.map((p, i) => {
-            const x = padL + (points.length === 1 ? innerW / 2 : (i / (points.length - 1)) * innerW);
-            const y = padT + innerH - ((p.value - minVal) / range) * innerH;
-            return (
-              <circle key={i} cx={x} cy={y} r={3} fill="#fbbf24">
-                <title>{`${p.label}: ${p.value}`}</title>
-              </circle>
-            );
-          })}
-        </>
-      )}
-    </svg>
-  );
 }
 
 export default function DashboardView({
@@ -151,6 +71,22 @@ export default function DashboardView({
   const [lastRefreshed, setLastRefreshed] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<number, string>>({});
   const [dashboardParams, setDashboardParams] = useState<QueryParam[]>([]);
+  const [crossFilters, setCrossFilters] = useState<CrossFilter[]>([]);
+  const [draggedId, setDraggedId] = useState<number | null>(null);
+  const [dragOverId, setDragOverId] = useState<number | null>(null);
+  const [savingLayout, setSavingLayout] = useState(false);
+
+  const svgRefs = useRef<Record<number, SVGSVGElement | null>>({});
+
+  const orderedVisualizations = useMemo(() => {
+    return visualizations
+      .map((viz, idx) => ({
+        viz,
+        layout: parseVizLayout(viz.layout_json, idx),
+        idx,
+      }))
+      .sort((a, b) => a.layout.order - b.layout.order || a.idx - b.idx);
+  }, [visualizations]);
 
   const aggregatedSql = useMemo(
     () => visualizations.map((v) => v.sql || '').join('\n'),
@@ -188,7 +124,8 @@ export default function DashboardView({
     });
   }, [visualizations]);
 
-  async function refreshAll() {
+  async function refreshAll(overrideFilters?: CrossFilter[]) {
+    const filtersToSend = overrideFilters ?? crossFilters;
     setRefreshing(true);
     setErrors({});
     const res = await apiFetch<{
@@ -196,7 +133,10 @@ export default function DashboardView({
       errors?: Record<number, string>;
     }>(`/workspaces/${workspace.id}/dashboard/refresh`, {
       method: 'POST',
-      body: JSON.stringify({ params: dashboardParams }),
+      body: JSON.stringify({
+        params: dashboardParams,
+        cross_filters: filtersToSend,
+      }),
     });
     setRefreshing(false);
 
@@ -205,6 +145,85 @@ export default function DashboardView({
       setErrors(res.data.errors ?? {});
       setLastRefreshed(new Date().toLocaleTimeString());
     }
+  }
+
+  async function persistLayout(nextItems: { id: number; order: number; col_span: number }[]) {
+    setSavingLayout(true);
+    const res = await apiFetch<{ visualizations?: Visualization[] }>(
+      `/workspaces/${workspace.id}/dashboard/layout`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ items: nextItems }),
+      },
+    );
+    setSavingLayout(false);
+    if (res.ok && res.data.visualizations) {
+      onRefreshed(res.data.visualizations);
+    }
+  }
+
+  function handleDropOnCard(targetId: number) {
+    if (draggedId === null || draggedId === targetId) {
+      setDraggedId(null);
+      setDragOverId(null);
+      return;
+    }
+
+    const list = orderedVisualizations.map((entry) => ({
+      id: entry.viz.id,
+      col_span: entry.layout.col_span,
+    }));
+    const fromIdx = list.findIndex((i) => i.id === draggedId);
+    const toIdx = list.findIndex((i) => i.id === targetId);
+    if (fromIdx < 0 || toIdx < 0) {
+      setDraggedId(null);
+      setDragOverId(null);
+      return;
+    }
+
+    const [moved] = list.splice(fromIdx, 1);
+    list.splice(toIdx, 0, moved);
+
+    const payload = list.map((item, idx) => ({
+      id: item.id,
+      order: idx,
+      col_span: item.col_span,
+    }));
+
+    setDraggedId(null);
+    setDragOverId(null);
+    void persistLayout(payload);
+  }
+
+  function toggleColSpan(vizId: number) {
+    const payload = orderedVisualizations.map((entry, idx) => ({
+      id: entry.viz.id,
+      order: idx,
+      col_span: entry.viz.id === vizId ? (entry.layout.col_span === 2 ? 1 : 2) : entry.layout.col_span,
+    }));
+    void persistLayout(payload);
+  }
+
+  function toggleCrossFilter(column: string, value: string) {
+    const col = column.trim();
+    if (!col) return;
+    const exists = crossFilters.some((f) => f.column === col && f.value === value);
+    const next = exists
+      ? crossFilters.filter((f) => !(f.column === col && f.value === value))
+      : [...crossFilters.filter((f) => f.column !== col), { column: col, value }];
+    setCrossFilters(next);
+    void refreshAll(next);
+  }
+
+  function removeCrossFilter(column: string) {
+    const next = crossFilters.filter((f) => f.column !== column);
+    setCrossFilters(next);
+    void refreshAll(next);
+  }
+
+  function clearCrossFilters() {
+    setCrossFilters([]);
+    void refreshAll([]);
   }
 
   return (
@@ -220,9 +239,11 @@ export default function DashboardView({
               {workspace.name} — Live Dashboard
             </h2>
             <p className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
-              {lastRefreshed
-                ? `Last live refresh at ${lastRefreshed}`
-                : 'Re-execute all workspace charts against live Local, S3, and Unity Catalog data'}
+              {savingLayout
+                ? 'Saving layout...'
+                : lastRefreshed
+                  ? `Last live refresh at ${lastRefreshed} · Drag cards to reorder or click chart points to cross-filter`
+                  : 'Drag cards to reorder, resize width, export SVG/PNG, or click chart points to cross-filter'}
             </p>
           </div>
         </div>
@@ -241,6 +262,41 @@ export default function DashboardView({
           {refreshing ? 'Refreshing Live...' : 'Refresh All Live'}
         </button>
       </div>
+
+      {/* Active Ephemeral Cross-Filters */}
+      {crossFilters.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs">
+          <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-300">
+            <Filter className="h-3 w-3" />
+            Cross-Filters (ephemeral):
+          </span>
+          {crossFilters.map((cf) => (
+            <span
+              key={`${cf.column}=${cf.value}`}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-white/80 dark:bg-black/40 px-2 py-0.5 font-mono text-[11px] text-slate-800 dark:text-amber-200"
+            >
+              <span>
+                {cf.column} = <strong>{cf.value}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => removeCrossFilter(cf.column)}
+                aria-label={`Remove filter on ${cf.column}`}
+                className="rounded hover:text-rose-400 cursor-pointer"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
+          <button
+            type="button"
+            onClick={clearCrossFilters}
+            className="ml-auto rounded-md border border-amber-500/35 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+          >
+            Clear all
+          </button>
+        </div>
+      )}
 
       {/* Dashboard Parameters (when any visualization uses {{param}}) */}
       {dashboardParams.length > 0 && (
@@ -284,7 +340,7 @@ export default function DashboardView({
       </div>
 
       {/* Live Charts Grid */}
-      {visualizations.length === 0 ? (
+      {orderedVisualizations.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 dark:border-white/15 p-10 text-center">
           <LayoutDashboard className="h-8 w-8 text-cyan-400/70 mb-2" />
           <p className="font-display text-sm font-semibold text-slate-700 dark:text-slate-200">
@@ -296,35 +352,124 @@ export default function DashboardView({
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {visualizations.map((viz) => (
-            <div
-              key={viz.id}
-              onClick={() => onOpenVisualization(viz)}
-              className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white/75 dark:bg-black/30 p-4 hover:border-cyan-400/50 transition cursor-pointer shadow-sm"
-            >
-              <div className="flex items-center justify-between mb-2">
-                <div>
-                  <h3 className="font-display text-xs font-bold text-slate-900 dark:text-white">
-                    {viz.name}
-                  </h3>
-                  <p className="font-mono text-[10px] text-slate-400">
-                    {viz.chart_type.toUpperCase()} · {viz.x_column} vs {viz.y_column}
-                  </p>
+          {orderedVisualizations.map(({ viz, layout }) => {
+            const parsed = parseChartData(viz.data_json);
+            const activeFilter = crossFilters.find((f) => f.column === viz.x_column)?.value ?? null;
+            const isDragTarget = dragOverId === viz.id && draggedId !== viz.id;
+
+            return (
+              <div
+                key={viz.id}
+                draggable
+                onDragStart={() => setDraggedId(viz.id)}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  if (dragOverId !== viz.id) setDragOverId(viz.id);
+                }}
+                onDragLeave={() => {
+                  if (dragOverId === viz.id) setDragOverId(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  handleDropOnCard(viz.id);
+                }}
+                onDragEnd={() => {
+                  setDraggedId(null);
+                  setDragOverId(null);
+                }}
+                onClick={() => onOpenVisualization(viz)}
+                className={`rounded-2xl border bg-white/75 dark:bg-black/30 p-4 transition cursor-pointer shadow-sm ${
+                  layout.col_span === 2 ? 'lg:col-span-2' : 'lg:col-span-1'
+                } ${
+                  isDragTarget
+                    ? 'border-cyan-400 ring-2 ring-cyan-400/40'
+                    : 'border-slate-200 dark:border-white/10 hover:border-cyan-400/50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      title="Drag to reorder"
+                      className="cursor-grab text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <GripVertical className="h-3.5 w-3.5" />
+                    </span>
+                    <div className="min-w-0">
+                      <h3 className="truncate font-display text-xs font-bold text-slate-900 dark:text-white">
+                        {viz.name}
+                      </h3>
+                      <p className="truncate font-mono text-[10px] text-slate-400">
+                        {viz.chart_type.toUpperCase()} ·{' '}
+                        {viz.x_column ? `${viz.x_column} vs ${viz.y_column}` : viz.y_column}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div
+                    className="flex items-center gap-1 shrink-0"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => exportSvgElementAsSvg(svgRefs.current[viz.id] ?? null, viz.name)}
+                      title="Export SVG"
+                      className="rounded p-1 text-slate-400 hover:bg-white/10 hover:text-cyan-400 cursor-pointer"
+                    >
+                      <Download className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void exportSvgElementAsPng(svgRefs.current[viz.id] ?? null, viz.name)
+                      }
+                      title="Export PNG"
+                      className="rounded p-1 text-slate-400 hover:bg-white/10 hover:text-cyan-400 cursor-pointer"
+                    >
+                      <ImageIcon className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleColSpan(viz.id)}
+                      title={layout.col_span === 2 ? 'Half width' : 'Full width'}
+                      className="rounded p-1 text-slate-400 hover:bg-white/10 hover:text-cyan-400 cursor-pointer"
+                    >
+                      {layout.col_span === 2 ? (
+                        <Minimize2 className="h-3 w-3" />
+                      ) : (
+                        <Maximize2 className="h-3 w-3" />
+                      )}
+                    </button>
+                    <span className="rounded-md bg-cyan-500/10 border border-cyan-500/20 px-2 py-0.5 font-mono text-[10px] text-cyan-600 dark:text-cyan-300">
+                      Live SQL
+                    </span>
+                  </div>
                 </div>
-                <span className="rounded-md bg-cyan-500/10 border border-cyan-500/20 px-2 py-0.5 font-mono text-[10px] text-cyan-600 dark:text-cyan-300">
-                  Live SQL
-                </span>
+
+                {errors[viz.id] && (
+                  <p className="mb-2 rounded bg-rose-500/10 px-2 py-1 font-mono text-[10px] text-rose-400">
+                    {errors[viz.id]}
+                  </p>
+                )}
+
+                <ChartRenderer
+                  ref={(el) => {
+                    svgRefs.current[viz.id] = el;
+                  }}
+                  idPrefix={`dash-${viz.id}`}
+                  chartType={viz.chart_type}
+                  data={parsed}
+                  compact
+                  activeFilterValue={activeFilter}
+                  onPointClick={
+                    viz.x_column
+                      ? (val) => toggleCrossFilter(viz.x_column, val)
+                      : undefined
+                  }
+                />
               </div>
-
-              {errors[viz.id] && (
-                <p className="mb-2 rounded bg-rose-500/10 px-2 py-1 font-mono text-[10px] text-rose-400">
-                  {errors[viz.id]}
-                </p>
-              )}
-
-              <MiniChart viz={viz} />
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

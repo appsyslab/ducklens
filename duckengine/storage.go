@@ -47,6 +47,20 @@ type StorageStats struct {
 	Location         string `json:"location"`
 }
 
+// StorageSandboxPolicy declares filesystem and external-access requirements
+// for a StorageBackend when DuckDB session sandboxing is enabled.
+type StorageSandboxPolicy struct {
+	AllowedDirs         []string
+	NeedsExternalAccess bool
+}
+
+// SandboxPolicyProvider is an optional interface that StorageBackend
+// implementations may satisfy to declare directories or external access
+// required during sandboxed DuckDB sessions.
+type SandboxPolicyProvider interface {
+	SandboxPolicy() StorageSandboxPolicy
+}
+
 // StorageBackend abstracts how per-workspace DuckDB catalogs are attached,
 // protected against disk exhaustion, inspected, compacted, and reset.
 type StorageBackend interface {
@@ -186,6 +200,16 @@ func newLocalStorageBackend(cfg StorageConfig) *LocalStorageBackend {
 }
 
 func (b *LocalStorageBackend) Mode() string { return StorageModeLocal }
+
+func (b *LocalStorageBackend) SandboxPolicy() StorageSandboxPolicy {
+	if strings.TrimSpace(b.dataDir) == "" {
+		return StorageSandboxPolicy{}
+	}
+	return StorageSandboxPolicy{
+		AllowedDirs:         []string{b.dataDir},
+		NeedsExternalAccess: false,
+	}
+}
 
 func (b *LocalStorageBackend) Validate() error {
 	if err := os.MkdirAll(b.dataDir, 0o755); err != nil {

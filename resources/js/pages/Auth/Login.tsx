@@ -1,8 +1,10 @@
-import { Head, Link, useForm } from '@inertiajs/react';
+import { Head, Link, useForm, usePage } from '@inertiajs/react';
 import { Cpu, Lock, Mail } from 'lucide-react';
 import type { FormEvent } from 'react';
 
 export default function Login() {
+  const { props } = usePage<{ registrationEnabled?: boolean }>();
+  const registrationEnabled = props.registrationEnabled !== false;
   const { data, setData, post, processing, errors } = useForm({
     email: '',
     password: '',
@@ -102,15 +104,17 @@ export default function Login() {
               </button>
             </form>
 
-            <p className="mt-6 text-center text-xs text-slate-500 dark:text-slate-400">
-              Need an account?{' '}
-              <Link
-                href="/register"
-                className="font-semibold text-cyan-600 dark:text-cyan-400 hover:underline"
-              >
-                Initialize workspace
-              </Link>
-            </p>
+            {registrationEnabled && (
+              <p className="mt-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                Need an account?{' '}
+                <Link
+                  href="/register"
+                  className="font-semibold text-cyan-600 dark:text-cyan-400 hover:underline"
+                >
+                  Initialize workspace
+                </Link>
+              </p>
+            )}
           </div>
         </div>
       </div>

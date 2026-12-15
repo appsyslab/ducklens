@@ -39,6 +39,8 @@ type Options struct {
 	MaxTempDirSize string
 	Storage        StorageBackend
 	Telemetry      *telemetry.Recorder
+	SandboxEnabled bool
+	AllowedDirs    []string
 }
 
 type Engine struct {
@@ -48,6 +50,8 @@ type Engine struct {
 	MaxTempDirSize string
 	Storage        StorageBackend
 	Telemetry      *telemetry.Recorder
+	SandboxEnabled bool
+	AllowedDirs    []string
 	mu             sync.Mutex
 	cancels        map[string]context.CancelFunc
 }
@@ -64,6 +68,11 @@ func NewWithOptions(opts Options) *Engine {
 	if storage == nil {
 		storage = &MemoryStorageBackend{}
 	}
+	var allowedDirs []string
+	if len(opts.AllowedDirs) > 0 {
+		allowedDirs = make([]string, len(opts.AllowedDirs))
+		copy(allowedDirs, opts.AllowedDirs)
+	}
 	return &Engine{
 		QueryTimeout:   opts.QueryTimeout,
 		MemoryLimit:    strings.TrimSpace(opts.MemoryLimit),
@@ -71,6 +80,8 @@ func NewWithOptions(opts Options) *Engine {
 		MaxTempDirSize: strings.TrimSpace(opts.MaxTempDirSize),
 		Storage:        storage,
 		Telemetry:      opts.Telemetry,
+		SandboxEnabled: opts.SandboxEnabled,
+		AllowedDirs:    allowedDirs,
 		cancels:        make(map[string]context.CancelFunc),
 	}
 }
@@ -313,6 +324,11 @@ func (e *Engine) SummarizeSQL(ctx context.Context, rawSQL string, sc SessionCont
 	if cleaned == "" {
 		return nil, fmt.Errorf("SQL query is required")
 	}
+	if e.SandboxEnabled {
+		if err := ValidateUserSQL(cleaned); err != nil {
+			return nil, err
+		}
+	}
 
 	base := fmt.Sprintf(`SELECT * FROM (%s) AS _duck_subquery`, cleaned)
 	return e.runSummarize(ctx, base, sc, samplePercent, false)
@@ -427,6 +443,11 @@ func (e *Engine) executeSQLInternal(ctx context.Context, opts ExecuteSQLOptions,
 	if cleaned == "" {
 		return nil, fmt.Errorf("SQL query is required")
 	}
+	if e.SandboxEnabled {
+		if err := ValidateUserSQL(cleaned); err != nil {
+			return nil, err
+		}
+	}
 	maxRows := opts.MaxRows
 	if maxRows <= 0 || maxRows > maxAllowedRows {
 		maxRows = defaultMaxRows
@@ -445,29 +466,34 @@ func (e *Engine) executeSQLInternal(ctx context.Context, opts ExecuteSQLOptions,
 	unregister := e.registerCancel(opts.QueryID, cancel)
 	defer unregister()
 
-	conn, closeFn, err := e.openSession(ctx, sc, strictUC)
+	var profilePath string
+	var extraAllowedDirs []string
+	if opts.Profile {
+		profileParent := e.TempDir
+		if profileParent != "" {
+			_ = os.MkdirAll(profileParent, 0o755)
+		}
+		if tmpFile, tmpErr := os.CreateTemp(profileParent, "ducklens-profile-*.json"); tmpErr == nil {
+			profilePath = tmpFile.Name()
+			_ = tmpFile.Close()
+			defer os.Remove(profilePath)
+			if profileParent == "" {
+				extraAllowedDirs = append(extraAllowedDirs, filepath.Dir(profilePath))
+			}
+		}
+	}
+
+	conn, closeFn, err := e.openSessionWithOptions(ctx, sc, sessionOpenOptions{
+		strictUC:         strictUC,
+		profilePath:      profilePath,
+		extraAllowedDirs: extraAllowedDirs,
+	})
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		return nil, err
 	}
 	defer closeFn()
-
-	var profilePath string
-	if opts.Profile {
-		if tmpFile, tmpErr := os.CreateTemp("", "ducklens-profile-*.json"); tmpErr == nil {
-			profilePath = tmpFile.Name()
-			_ = tmpFile.Close()
-			defer os.Remove(profilePath)
-
-			if _, err := conn.ExecContext(ctx, "PRAGMA enable_profiling = 'json'"); err == nil {
-				_, _ = conn.ExecContext(ctx, "PRAGMA profiling_mode = 'detailed'")
-				_, _ = conn.ExecContext(ctx, fmt.Sprintf("PRAGMA profiling_output = %s", quoteLiteral(profilePath)))
-			} else {
-				profilePath = ""
-			}
-		}
-	}
 
 	start := time.Now()
 	rows, err := conn.QueryContext(ctx, cleaned)
@@ -620,21 +646,39 @@ func (e *Engine) ExportParquet(ctx context.Context, rawSQL string, sc SessionCon
 	if cleaned == "" {
 		return nil, fmt.Errorf("SQL query is required")
 	}
+	if e.SandboxEnabled {
+		if err := ValidateUserSQL(cleaned); err != nil {
+			return nil, err
+		}
+	}
 
 	ctx, cancel := context.WithTimeout(ctx, e.QueryTimeout)
 	defer cancel()
 
-	conn, closeFn, err := e.openSession(ctx, sc, false)
-	if err != nil {
-		return nil, err
+	tmpParent := e.TempDir
+	if tmpParent != "" {
+		if err := os.MkdirAll(tmpParent, 0o755); err != nil {
+			return nil, fmt.Errorf("preparing export temp directory: %w", err)
+		}
 	}
-	defer closeFn()
-
-	tmpDir, err := os.MkdirTemp("", "duckdb-parquet-*")
+	tmpDir, err := os.MkdirTemp(tmpParent, "duckdb-parquet-*")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(tmpDir)
+
+	var extraAllowedDirs []string
+	if tmpParent == "" {
+		extraAllowedDirs = []string{tmpDir}
+	}
+
+	conn, closeFn, err := e.openSessionWithOptions(ctx, sc, sessionOpenOptions{
+		extraAllowedDirs: extraAllowedDirs,
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer closeFn()
 
 	outPath := filepath.Join(tmpDir, "export.parquet")
 	stmt := fmt.Sprintf(`COPY (%s) TO %s (FORMAT PARQUET)`, cleaned, quoteLiteral(outPath))
@@ -1101,7 +1145,17 @@ func (e *Engine) applyResourceGuardrails(ctx context.Context, conn *sql.Conn) {
 	}
 }
 
+type sessionOpenOptions struct {
+	strictUC         bool
+	profilePath      string
+	extraAllowedDirs []string
+}
+
 func (e *Engine) openSession(ctx context.Context, sc SessionContext, strictUC bool) (*sql.Conn, func(), error) {
+	return e.openSessionWithOptions(ctx, sc, sessionOpenOptions{strictUC: strictUC})
+}
+
+func (e *Engine) openSessionWithOptions(ctx context.Context, sc SessionContext, opts sessionOpenOptions) (*sql.Conn, func(), error) {
 	release := func() {}
 	if e.Storage != nil {
 		var err error
@@ -1182,7 +1236,7 @@ func (e *Engine) openSession(ctx context.Context, sc SessionContext, strictUC bo
 	}
 
 	if len(sc.UCConnections) > 0 {
-		if err := e.attachUCConnections(ctx, conn, sc.UCConnections, strictUC); err != nil {
+		if err := e.attachUCConnections(ctx, conn, sc.UCConnections, opts.strictUC); err != nil {
 			cleanup()
 			return nil, nil, err
 		}
@@ -1202,6 +1256,20 @@ func (e *Engine) openSession(ctx context.Context, sc SessionContext, strictUC bo
 		stmt := buildCreateViewSQL(src)
 		if _, err := conn.ExecContext(ctx, stmt); err != nil {
 			continue
+		}
+	}
+
+	if opts.profilePath != "" {
+		if _, err := conn.ExecContext(ctx, "PRAGMA enable_profiling = 'json'"); err == nil {
+			_, _ = conn.ExecContext(ctx, "PRAGMA profiling_mode = 'detailed'")
+			_, _ = conn.ExecContext(ctx, fmt.Sprintf("PRAGMA profiling_output = %s", quoteLiteral(opts.profilePath)))
+		}
+	}
+
+	if e.SandboxEnabled {
+		if err := e.applySandboxLockdown(ctx, conn, sc, opts.extraAllowedDirs); err != nil {
+			cleanup()
+			return nil, nil, err
 		}
 	}
 

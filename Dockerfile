@@ -89,6 +89,8 @@ ENV APP_NAME="DuckLens" \
     LOG_CHANNEL=stderr \
     LOG_FORMAT=json \
     LOG_LEVEL=info \
+    DUCKLENS_MODE=shared \
+    DUCKLENS_ALLOW_REGISTRATION=false \
     DUCKLENS_STORAGE_MODE=local \
     DUCKDB_MEMORY_LIMIT=4GB \
     DUCKDB_TEMP_DIR=/app/storage/framework/duckdb_tmp \
@@ -96,7 +98,7 @@ ENV APP_NAME="DuckLens" \
     DUCKDB_WORKSPACES_DIR=/app/storage/app/private/workspaces \
     DUCKDB_MAX_WORKSPACE_MB=1024 \
     DUCKDB_MIN_FREE_DISK_MB=512 \
-    DUCKLENS_ENABLE_PYTHON=true \
+    DUCKLENS_ENABLE_PYTHON=false \
     DUCKLENS_PYTHON_BIN=/app/.venv/bin/python3 \
     DUCKLENS_SLOW_QUERY_MS=250
 

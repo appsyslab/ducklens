@@ -249,6 +249,8 @@ func renderEnvFile(opts SetupOptions, appKey string) string {
 	b.WriteString("APP_ENV=local\n")
 	b.WriteString("APP_DEBUG=true\n")
 	fmt.Fprintf(&b, "APP_URL=%s\n", opts.AppURL)
+	b.WriteString("DUCKLENS_MODE=local\n")
+	b.WriteString("SERVER_HOST=127.0.0.1\n")
 	fmt.Fprintf(&b, "SERVER_PORT=%s\n", opts.Port)
 	fmt.Fprintf(&b, "APP_KEY=%s\n\n", appKey)
 

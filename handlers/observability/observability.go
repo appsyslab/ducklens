@@ -73,6 +73,13 @@ func InstallPythonPackages(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	svc := services.From(r)
+	if !svc.Security.PythonEnabled {
+		return web.JSON(map[string]any{
+			"error": "Python package installation is disabled because the Python kernel is disabled (DUCKLENS_MODE / DUCKLENS_ENABLE_PYTHON).",
+		}).WithStatus(http.StatusForbidden)
+	}
+
 	req, err := r.Bind[InstallPackagesRequest]()
 	if err != nil {
 		return web.Fail(err)
@@ -87,7 +94,6 @@ func InstallPythonPackages(r *web.Request) *web.Response {
 		}
 	}
 
-	svc := services.From(r)
 	output, installErr := svc.PyKernel.InstallPackages(r, pkgs)
 	if installErr != nil {
 		return web.JSON(map[string]any{

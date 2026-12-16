@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -80,7 +80,7 @@ function fastCompare(a: unknown, b: unknown, dir: 'asc' | 'desc'): number {
   return dir === 'asc' ? cmp : -cmp;
 }
 
-export default function DataGrid({ columns, rows, emptyMessage }: DataGridProps) {
+function DataGrid({ columns, rows, emptyMessage }: DataGridProps) {
   const [selectedCell, setSelectedCell] = useState<InspectedCell | null>(null);
   const [filterText, setFilterText] = useState('');
   const deferredFilter = useDeferredValue(filterText);
@@ -544,3 +544,5 @@ export default function DataGrid({ columns, rows, emptyMessage }: DataGridProps)
     </div>
   );
 }
+
+export default memo(DataGrid);

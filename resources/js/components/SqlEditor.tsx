@@ -4,7 +4,7 @@ import { sql as sqlLang } from '@codemirror/lang-sql';
 import { Compartment, EditorState } from '@codemirror/state';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { EditorView, keymap, placeholder as cmPlaceholder } from '@codemirror/view';
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import { formatDuckSQL } from '../lib/formatSql';
 
 interface SqlEditorProps {
@@ -45,7 +45,7 @@ const baseTheme = EditorView.theme({
   },
 });
 
-export default function SqlEditor({
+function SqlEditor({
   value,
   onChange,
   onRun,
@@ -157,3 +157,5 @@ export default function SqlEditor({
 
   return <div ref={containerRef} className="h-full w-full overflow-hidden" />;
 }
+
+export default memo(SqlEditor);

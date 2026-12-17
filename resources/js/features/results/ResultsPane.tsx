@@ -6,6 +6,7 @@ import {
   ChevronRight,
   FileSpreadsheet,
   Gauge,
+  GitCompareArrows,
   LayoutDashboard,
   LineChart,
   Loader2,
@@ -19,11 +20,17 @@ import QueryProfilerView from '../../components/QueryProfilerView';
 import SummarizeView from '../../components/SummarizeView';
 import type {
   ColumnInfo,
+  DataSource,
   Notebook,
   SourceWarning,
+  UCConnection,
+  UCTableInfo,
   Visualization,
   Workspace,
+  WorkspaceTableInfo,
 } from '../../types';
+import DataDiffView from '../diff/DataDiffView';
+import type { DataDiffController } from '../diff/useDataDiff';
 import { useSqlContext } from '../sql/SqlContext';
 import { useResultsContext } from './ResultsContext';
 
@@ -125,6 +132,13 @@ export interface ResultsPaneProps {
   onNotebookSaved: (nb: Notebook, isNew: boolean) => void;
   onNewNotebook: () => void;
   onRerunSummary: () => void;
+  diff?: DataDiffController;
+  diffTargets?: {
+    sources: DataSource[];
+    workspaceTables: WorkspaceTableInfo[];
+    ucConnections: UCConnection[];
+    ucTables: Record<number, UCTableInfo[]>;
+  };
 }
 
 function ResultsPane({
@@ -142,6 +156,8 @@ function ResultsPane({
   onNotebookSaved,
   onNewNotebook,
   onRerunSummary,
+  diff,
+  diffTargets,
 }: ResultsPaneProps) {
   const {
     activeTab,
@@ -284,6 +300,21 @@ function ResultsPane({
             <LayoutDashboard className="h-3.5 w-3.5 text-amber-500 dark:text-amber-400" />
             Dashboard
           </button>
+
+          {diff && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('diff')}
+              className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition cursor-pointer ${
+                activeTab === 'diff'
+                  ? 'border-emerald-400 text-slate-900 dark:text-white'
+                  : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
+            >
+              <GitCompareArrows className="h-3.5 w-3.5 text-emerald-500 dark:text-emerald-400" />
+              Diff
+            </button>
+          )}
         </div>
 
         {activeTab === 'results' && queryResult && (
@@ -404,6 +435,16 @@ function ResultsPane({
             visualizations={visualizations}
             onRefreshed={onVisualizationsRefreshed}
             onOpenVisualization={onOpenSavedVisualization}
+          />
+        )}
+
+        {activeTab === 'diff' && diff && diffTargets && (
+          <DataDiffView
+            diff={diff}
+            sources={diffTargets.sources}
+            workspaceTables={diffTargets.workspaceTables}
+            ucConnections={diffTargets.ucConnections}
+            ucTables={diffTargets.ucTables}
           />
         )}
       </div>

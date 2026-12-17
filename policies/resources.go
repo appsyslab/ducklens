@@ -100,3 +100,9 @@ func DeleteUCConnection(conn *models.UCConnection) auth.Ability[models.User] {
 		return owns(user, conn.UserID)
 	}
 }
+
+func DeleteDataDiff(diff *models.DataDiff) auth.Ability[models.User] {
+	return func(_ context.Context, user *models.User) error {
+		return owns(user, diff.UserID)
+	}
+}

@@ -7,41 +7,16 @@ import {
   Clock,
   Cpu,
   Database,
-  Download,
-  Package,
   Radio,
   RefreshCw,
   Server,
   Terminal,
-  Trash2,
-  XCircle,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import EventsStreamCard from '../../features/observability/EventsStreamCard';
+import PythonEnvCard from '../../features/observability/PythonEnvCard';
 import { apiFetch } from '../../lib/csrf';
-import type { ObservabilityPageProps, PythonEnvStatus, TelemetrySnapshot } from '../../types';
-
-const KIND_LABELS: Record<string, { label: string; badge: string }> = {
-  slow_query: {
-    label: 'Slow Query',
-    badge: 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300',
-  },
-  query_error: {
-    label: 'Query Error',
-    badge: 'border-rose-500/40 bg-rose-500/15 text-rose-700 dark:text-rose-300',
-  },
-  extension_error: {
-    label: 'Extension Error',
-    badge: 'border-orange-500/40 bg-orange-500/15 text-orange-700 dark:text-orange-300',
-  },
-  kernel_restart: {
-    label: 'Kernel Restart',
-    badge: 'border-cyan-500/40 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300',
-  },
-  source_warning: {
-    label: 'Source Warning',
-    badge: 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300',
-  },
-};
+import type { ObservabilityPageProps, TelemetrySnapshot } from '../../types';
 
 function formatUptime(sec: number): string {
   if (sec < 60) return `${sec}s`;
@@ -56,42 +31,8 @@ export default function Observability({
   pythonEnv: initialPythonEnv,
 }: ObservabilityPageProps) {
   const [snapshot, setSnapshot] = useState<TelemetrySnapshot>(initialSnapshot);
-  const [pythonEnv, setPythonEnv] = useState<PythonEnvStatus>(initialPythonEnv);
-  const [pkgInput, setPkgInput] = useState('');
-  const [installingPkgs, setInstallingPkgs] = useState(false);
-  const [pipOutput, setPipOutput] = useState<string | null>(null);
-  const [pipError, setPipError] = useState<string | null>(null);
-  const [filter, setFilter] = useState<string>('all');
   const [refreshing, setRefreshing] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(false);
-
-  async function installPackages(pkgs: string[]) {
-    if (pkgs.length === 0) return;
-    setInstallingPkgs(true);
-    setPipError(null);
-    setPipOutput(null);
-    try {
-      const res = await apiFetch<{
-        installed?: boolean;
-        output?: string;
-        error?: string;
-        python_env?: PythonEnvStatus;
-      }>('/admin/python/install', {
-        method: 'POST',
-        body: JSON.stringify({ packages: pkgs }),
-      });
-      if (!res.ok) {
-        setPipError(res.data?.error ?? 'Failed to install packages.');
-        if (res.data?.output) setPipOutput(res.data.output);
-        return;
-      }
-      if (res.data?.output) setPipOutput(res.data.output);
-      if (res.data?.python_env) setPythonEnv(res.data.python_env);
-      setPkgInput('');
-    } finally {
-      setInstallingPkgs(false);
-    }
-  }
 
   async function refresh() {
     setRefreshing(true);
@@ -126,8 +67,6 @@ export default function Observability({
   }, [autoRefresh]);
 
   const { config, stats, events } = snapshot;
-  const visibleEvents =
-    filter === 'all' ? events : events.filter((ev) => ev.kind === filter);
 
   return (
     <div className="min-h-screen cyber-bg text-slate-900 dark:text-slate-100">
@@ -199,7 +138,11 @@ export default function Observability({
                         : 'text-amber-600 dark:text-amber-400'
                     }
                   >
-                    {config.exporter_active ? 'Active' : config.sdk_disabled ? 'Disabled' : 'Not Configured'}
+                    {config.exporter_active
+                      ? 'Active'
+                      : config.sdk_disabled
+                        ? 'Disabled'
+                        : 'Not Configured'}
                   </span>
                 </h2>
                 <span className="rounded-full border border-slate-300 dark:border-white/10 px-2 py-0.5 font-mono text-[10px] text-slate-500 dark:text-slate-400">
@@ -285,8 +228,14 @@ export default function Observability({
               {[
                 ['OTEL_SERVICE_NAME', config.service_name],
                 ['OTEL_EXPORTER_OTLP_ENDPOINT', config.otlp_endpoint || '— (unset)'],
-                ['OTEL_EXPORTER_OTLP_TRACES_ENDPOINT', config.otlp_traces_endpoint || '— (default /v1/traces)'],
-                ['OTEL_TRACES_SAMPLER', config.sampler_arg ? `${config.sampler} (${config.sampler_arg})` : config.sampler],
+                [
+                  'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT',
+                  config.otlp_traces_endpoint || '— (default /v1/traces)',
+                ],
+                [
+                  'OTEL_TRACES_SAMPLER',
+                  config.sampler_arg ? `${config.sampler} (${config.sampler_arg})` : config.sampler,
+                ],
                 ['LOG_LEVEL / FORMAT', `${config.log_level} · ${config.log_format}`],
                 ['LOG_CHANNEL', config.log_channel],
                 ['DUCKLENS_SLOW_QUERY_MS', `${config.slow_query_threshold_ms} ms`],
@@ -294,7 +243,10 @@ export default function Observability({
               ].map(([k, v]) => (
                 <div key={k} className="border-b border-slate-200/60 dark:border-white/[0.06] pb-2">
                   <dt className="font-mono text-[10px] text-slate-500 dark:text-slate-400">{k}</dt>
-                  <dd className="mt-0.5 font-mono text-xs text-slate-800 dark:text-slate-200 truncate" title={v}>
+                  <dd
+                    className="mt-0.5 font-mono text-xs text-slate-800 dark:text-slate-200 truncate"
+                    title={v}
+                  >
                     {v}
                   </dd>
                 </div>
@@ -328,223 +280,13 @@ DUCKLENS_SLOW_QUERY_MS=250`}
           </div>
         </div>
 
-        {/* Python Venv & Nexus / PyPI Packages */}
-        <div className="rounded-2xl border border-slate-200/80 dark:border-white/[0.08] glass-panel p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <Package className="h-4 w-4 text-cyan-500" />
-              <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
-                Python Notebook Environment &amp; Packages (PyPI / Nexus)
-              </h3>
-            </div>
-            {pythonEnv.default_packages.length > 0 && (
-              <button
-                type="button"
-                disabled={installingPkgs || !pythonEnv.enabled}
-                onClick={() => installPackages(pythonEnv.default_packages)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 px-3 py-1.5 text-xs font-semibold text-cyan-700 dark:text-cyan-300 transition cursor-pointer disabled:opacity-50"
-              >
-                <Download className="h-3.5 w-3.5" />
-                Install Default Set ({pythonEnv.default_packages.join(', ')})
-              </button>
-            )}
-          </div>
+        <PythonEnvCard initialPythonEnv={initialPythonEnv} />
 
-          <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
-            <div className="border-b border-slate-200/60 dark:border-white/[0.06] pb-2">
-              <dt className="font-mono text-[10px] text-slate-500 dark:text-slate-400">PYTHON BINARY</dt>
-              <dd className="mt-0.5 font-mono text-xs text-slate-800 dark:text-slate-200 truncate" title={pythonEnv.python_bin}>
-                {pythonEnv.python_bin || 'Not found'}
-              </dd>
-            </div>
-            <div className="border-b border-slate-200/60 dark:border-white/[0.06] pb-2">
-              <dt className="font-mono text-[10px] text-slate-500 dark:text-slate-400">PIP INDEX / NEXUS URL</dt>
-              <dd className="mt-0.5 font-mono text-xs text-slate-800 dark:text-slate-200 truncate" title={pythonEnv.index_url || 'Default PyPI'}>
-                {pythonEnv.index_url || 'Default PyPI (pypi.org)'}
-              </dd>
-            </div>
-            <div className="border-b border-slate-200/60 dark:border-white/[0.06] pb-2">
-              <dt className="font-mono text-[10px] text-slate-500 dark:text-slate-400">TRUSTED HOSTS / CERT</dt>
-              <dd className="mt-0.5 font-mono text-xs text-slate-800 dark:text-slate-200 truncate">
-                {pythonEnv.trusted_hosts.length > 0
-                  ? pythonEnv.trusted_hosts.join(', ')
-                  : pythonEnv.cert_path || 'System CA'}
-              </dd>
-            </div>
-            <div className="border-b border-slate-200/60 dark:border-white/[0.06] pb-2">
-              <dt className="font-mono text-[10px] text-slate-500 dark:text-slate-400">ALLOWED PACKAGES POLICY</dt>
-              <dd className="mt-0.5 font-mono text-xs text-slate-800 dark:text-slate-200 truncate" title={pythonEnv.allowed_packages.join(', ') || 'Unrestricted'}>
-                {pythonEnv.allowed_packages.length > 0
-                  ? pythonEnv.allowed_packages.join(', ')
-                  : 'Unrestricted (all PyPI specs)'}
-              </dd>
-            </div>
-          </dl>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const pkgs = pkgInput
-                .replace(/,/g, ' ')
-                .split(/\s+/)
-                .map((s) => s.trim())
-                .filter(Boolean);
-              void installPackages(pkgs);
-            }}
-            className="flex flex-col sm:flex-row gap-2"
-          >
-            <input
-              type="text"
-              value={pkgInput}
-              onChange={(e) => setPkgInput(e.target.value)}
-              disabled={installingPkgs || !pythonEnv.enabled}
-              placeholder="e.g. requests pandas>=2.0 duckdb"
-              className="flex-1 rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-black/40 px-3.5 py-2 font-mono text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-cyan-400"
-            />
-            <button
-              type="submit"
-              disabled={installingPkgs || !pythonEnv.enabled || pkgInput.trim() === ''}
-              className="inline-flex items-center justify-center gap-1.5 rounded-xl neon-cyan-btn px-4 py-2 text-xs font-semibold text-slate-950 transition cursor-pointer disabled:opacity-50"
-            >
-              <Download className="h-3.5 w-3.5" />
-              {installingPkgs ? 'Installing...' : 'Install into Venv'}
-            </button>
-          </form>
-
-          {pipError && (
-            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300 font-mono">
-              {pipError}
-            </div>
-          )}
-
-          {pipOutput && (
-            <pre className="max-h-40 overflow-auto rounded-xl border border-white/10 bg-slate-950 p-3 font-mono text-[11px] text-slate-200">
-              {pipOutput}
-            </pre>
-          )}
-
-          <div>
-            <p className="font-mono text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
-              Installed Packages ({pythonEnv.installed.length})
-            </p>
-            <div className="flex flex-wrap gap-1.5 max-h-28 overflow-auto">
-              {pythonEnv.installed.map((p) => (
-                <span
-                  key={p.name}
-                  className="rounded-lg border border-slate-200 dark:border-white/10 bg-white/60 dark:bg-white/[0.04] px-2 py-0.5 font-mono text-[11px] text-slate-700 dark:text-slate-300"
-                >
-                  {p.name}
-                  <span className="text-slate-400">=={p.version}</span>
-                </span>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        {/* Structured Events Stream */}
-        <div className="rounded-2xl border border-slate-200/80 dark:border-white/[0.08] glass-panel overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 dark:border-white/[0.08] px-5 py-3.5">
-            <div className="flex items-center gap-2">
-              <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
-                Structured Observability Events ({visibleEvents.length})
-              </h3>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              {[
-                { key: 'all', label: 'All' },
-                { key: 'slow_query', label: 'Slow Queries' },
-                { key: 'query_error', label: 'Query Errors' },
-                { key: 'extension_error', label: 'Extension Errors' },
-                { key: 'source_warning', label: 'Source Warnings' },
-                { key: 'kernel_restart', label: 'Kernel Restarts' },
-              ].map((tab) => (
-                <button
-                  key={tab.key}
-                  type="button"
-                  onClick={() => setFilter(tab.key)}
-                  className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
-                    filter === tab.key
-                      ? 'bg-cyan-500 text-slate-950'
-                      : 'border border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:border-cyan-400'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-              {events.length > 0 && (
-                <button
-                  type="button"
-                  onClick={clearEvents}
-                  className="ml-1 inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-[11px] font-semibold text-rose-600 dark:text-rose-300 hover:bg-rose-500/20 cursor-pointer"
-                >
-                  <Trash2 className="h-3 w-3" />
-                  Clear
-                </button>
-              )}
-            </div>
-          </div>
-
-          {visibleEvents.length === 0 ? (
-            <div className="px-6 py-12 text-center text-xs text-slate-500 dark:text-slate-400">
-              <CheckCircle2 className="h-7 w-7 text-emerald-400 mx-auto mb-2" />
-              <p className="font-semibold text-slate-700 dark:text-slate-200">
-                No anomalies recorded yet.
-              </p>
-              <p className="mt-1">
-                Slow DuckDB queries (≥{config.slow_query_threshold_ms}ms), query errors, S3/UC
-                extension failures, and Python kernel restarts will appear here with trace IDs.
-              </p>
-            </div>
-          ) : (
-            <div className="divide-y divide-slate-200/70 dark:divide-white/[0.06]">
-              {visibleEvents.map((ev) => {
-                const meta = KIND_LABELS[ev.kind] ?? {
-                  label: ev.kind,
-                  badge: 'border-slate-400/40 bg-slate-500/10 text-slate-400',
-                };
-                return (
-                  <div key={ev.id} className="px-5 py-3.5 text-xs space-y-1.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        {ev.severity === 'error' ? (
-                          <XCircle className="h-3.5 w-3.5 text-rose-400 shrink-0" />
-                        ) : (
-                          <AlertTriangle className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-                        )}
-                        <span className={`rounded-md border px-2 py-0.5 font-mono text-[10px] font-semibold ${meta.badge}`}>
-                          {meta.label}
-                        </span>
-                        {ev.duration_ms > 0 && (
-                          <span className="font-mono text-[11px] text-amber-600 dark:text-amber-300">
-                            {ev.duration_ms}ms
-                          </span>
-                        )}
-                      </div>
-                      <span className="font-mono text-[10px] text-slate-400">
-                        {new Date(ev.timestamp).toLocaleString()}
-                      </span>
-                    </div>
-
-                    <p className="font-mono text-[11px] text-slate-800 dark:text-slate-200 break-all">
-                      {ev.summary}
-                    </p>
-
-                    <div className="flex flex-wrap items-center gap-3 font-mono text-[10px] text-slate-500 dark:text-slate-400">
-                      {ev.trace_id && <span>trace_id={ev.trace_id}</span>}
-                      {ev.span_id && <span>span_id={ev.span_id}</span>}
-                      {Object.entries(ev.attributes ?? {}).map(([ak, av]) => (
-                        <span key={ak}>
-                          {ak}={av}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
+        <EventsStreamCard
+          events={events}
+          slowQueryThresholdMs={config.slow_query_threshold_ms}
+          onClearEvents={() => void clearEvents()}
+        />
       </main>
     </div>
   );

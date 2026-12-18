@@ -61,16 +61,23 @@
 
 ---
 
-## Later — `v0.5.0` (Native Desktop App & Local AI Assistance)
-*Focus: Zero-terminal onboarding and local-first productivity.*
+## Later — `v0.5.0` (Native Desktop App, Instant UX & Local AI Analyst)
+*Focus: Zero-terminal onboarding, conversational local AI, and local-first productivity.*
 
-- [ ] **Native Desktop Distribution:**
-  - Single-click macOS (`.dmg` arm64/amd64), Linux (`.AppImage`/`.deb`), and Windows installers (Tauri or native webview shell wrapping the Go binary) with auto-updates.
+- [ ] **Instant File Drop & Live Preview UX:**
+  - Global Workbench drag-and-drop for `.parquet`, `.csv`, `.json`/`.ndjson`, `.xlsx`, `.duckdb`, and `.sqlite` files (auto-register source + run `LIMIT 1000` preview & `SUMMARIZE` in one step).
+  - Optional "Instant Run" mode in the SQL editor for fast debounced execution on `LIMIT`-bounded exploratory queries.
+- [ ] **Native Desktop Distribution & Embedded Terminal:**
+  - Single-click macOS (`.dmg` arm64/amd64), Linux (`.AppImage`/`.deb`), and Windows installers (Tauri or native webview shell wrapping the Go binary) with auto-updates and OS file associations (`Open with DuckLens`).
   - Homebrew formula (`brew install appsyslab/tap/ducklens`).
-- [ ] **Optional Local/BYOK AI SQL Assistant:**
-  - Schema-aware natural-language-to-DuckDB-SQL and error-fix suggestions supporting local Ollama models or user-supplied API keys (strictly opt-in; zero telemetry by default).
-- [ ] **Git-Friendly Workspace Export:**
-  - Export/import a workspace bundle (SQL queries, notebooks, chart configs, source definitions) as plain YAML/SQL/`.ipynb` files for version control.
+  - Embedded DuckDB SQL / CLI terminal drawer inside the Workbench for power users.
+- [ ] **Conversational Local/BYOK AI Data Analyst:**
+  - Schema-aware conversational mode supporting local **`llama.cpp`** / **Ollama** models or user-supplied BYOK API keys (strictly opt-in; zero telemetry and zero row-data egress by default).
+  - Tool-calling agent loop (`describe_sources`, `summarize_source`, `run_sql`, `create_chart` via built-in `ChartRenderer`) plus one-click inline **"Fix with AI"** on SQL errors.
+- [ ] **Data Quality, Diff & Git-Native CLI Workflows:**
+  - Cross-source **Data Diff** (local, S3, Unity Catalog, SQL) with schema/row/column diffs and virtualized drill-down.
+  - Profile → **ODCS Data Contracts** with re-runnable checks, violating row samples, and schema-drift detection.
+  - **Git-Native Workspace Bundles & Headless CLI** (`open`, `run`, `check`, `diff` with CI exit codes and JSON output).
 
 ---
 

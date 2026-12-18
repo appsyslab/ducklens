@@ -26,6 +26,7 @@ type WorkbenchPage struct {
 	SavedQueries    []models.SavedQuery    `json:"savedQueries"`
 	Visualizations  []models.Visualization `json:"visualizations"`
 	Notebooks       []models.Notebook      `json:"notebooks"`
+	DataDiffs       []models.DataDiff      `json:"dataDiffs"`
 	History         []models.QueryHistory   `json:"history"`
 	DemoPath        string                  `json:"demoPath"`
 	StorageStats    duckengine.StorageStats `json:"storageStats"`
@@ -112,6 +113,15 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	dataDiffs, err := model.Query[models.DataDiff]().
+		Where("user_id", "=", user.ID).
+		Where("workspace_id", "=", activeWorkspace.ID).
+		Latest("id").
+		Get(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+
 	allHistory, err := model.Query[models.QueryHistory]().
 		Where("user_id", "=", user.ID).
 		Latest("id").
@@ -145,6 +155,7 @@ func Show(r *web.Request) *web.Response {
 		SavedQueries:    savedQueries,
 		Visualizations:  visualizations,
 		Notebooks:       notebooks,
+		DataDiffs:       dataDiffs,
 		History:         history,
 		DemoPath:        demoPath,
 		StorageStats:    storageStats,

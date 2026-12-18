@@ -75,25 +75,34 @@ Because releases cut automatically on merge, this roadmap is organized by **feat
 
 ---
 
-## Track 4: Distribution, Packaging & Zero-Friction Onboarding (In Progress)
+## Track 4: Distribution, Instant UX & Desktop App (In Progress)
 *Focus: Single-binary distribution, container images, and zero-terminal onboarding.*
 
 - [x] **Automated Cross-Platform Release CI:**
   - Standalone native CGO binaries with embedded Vite assets for macOS (`arm64`/`amd64`), Linux (`amd64`/`arm64`), and Windows (`amd64`) with SHA-256 `checksums.txt`.
   - Multi-arch Docker images (`linux/amd64`, `linux/arm64`) published to `ghcr.io/appsyslab/ducklens`.
   - Homebrew formula (`brew install appsyslab/tap/ducklens`) rendered and published on release.
-- [ ] **Native Desktop Installers:**
-  - Single-click macOS (`.dmg` arm64/amd64), Linux (`.AppImage`/`.deb`), and Windows installers wrapping the standalone Go binary with auto-updates.
+- [ ] **Instant File Drop & Live Preview UX:**
+  - Global Workbench drag-and-drop for `.parquet`, `.csv`, `.json`/`.ndjson`, `.xlsx`, `.duckdb`, and `.sqlite` files (auto-register source + run `LIMIT 1000` preview & `SUMMARIZE` in one step).
+  - Optional "Instant Run" mode in the SQL editor for fast debounced execution on `LIMIT`-bounded exploratory queries.
+- [ ] **Native Desktop Installers & Embedded Terminal:**
+  - Single-click macOS (`.dmg` arm64/amd64), Linux (`.AppImage`/`.deb`), and Windows installers wrapping the standalone Go binary with auto-updates and OS file associations (`Open with DuckLens`).
+  - Embedded DuckDB SQL / CLI terminal drawer inside the Workbench for power users.
 
 ---
 
-## Track 5: Local AI Assistance, Git Workflows & Ecosystem (Planned)
-*Focus: Local-first productivity, version control, and community connectors.*
+## Track 5: Local AI Analyst, Data Quality, Git Workflows & Ecosystem (In Progress)
+*Focus: Conversational local AI, data engineering workflows, version control, and community connectors.*
 
-- [ ] **Optional Local/BYOK AI SQL Assistant:**
-  - Schema-aware natural-language-to-DuckDB-SQL and error-fix suggestions supporting local Ollama models or user-supplied API keys (strictly opt-in; zero telemetry by default).
-- [ ] **Git-Friendly Workspace Export:**
-  - Export/import a workspace bundle (SQL queries, notebooks, chart configs, source definitions) as plain YAML/SQL/`.ipynb` files for version control.
+- [ ] **Conversational Local/BYOK AI Data Analyst:**
+  - Schema-aware conversational mode supporting local **`llama.cpp`** / **Ollama** models or user-supplied BYOK API keys (strictly opt-in; zero telemetry and zero row-data egress by default).
+  - Tool-calling agent loop (`describe_sources`, `summarize_source`, `run_sql`, `create_chart` via built-in `ChartRenderer`) plus one-click inline **"Fix with AI"** on SQL errors.
+- [x] **Cross-Source Data Diff:**
+  - Compare any two sources (local, S3, Unity Catalog, workspace table, or SQL) with schema/row/column diffs, sampling, and virtualized changed-row drill-down.
+- [ ] **ODCS Data Contracts & Drift Detection:**
+  - Generate ODCS-compatible YAML contracts from `SUMMARIZE` profiles with re-runnable checks, violating row samples, and schema-drift detection.
+- [ ] **Git-Native Workspace Bundles & Headless CLI:**
+  - Plain-file workspace layout (`ducklens.yaml`, `sources.yaml`, `queries/*.sql`, `notebooks/*.ipynb`, `charts/*.yaml`, `contracts/*.yaml`, `diffs/*.yaml`) with headless `open`, `run`, `check`, and `diff` CLI commands.
 - [ ] **Stable v1 Go Module Contract & Community Connectors:**
   - Stable v1 Go module API contract for `duckengine`, `services`, and `bootstrap` extension hooks.
   - Plugin guide & example repo for community storage/catalog adapters (PostgreSQL, MySQL, BigQuery, MotherDuck).

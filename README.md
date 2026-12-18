@@ -30,6 +30,17 @@ DuckLens is an open-source visual workbench powered by the native **DuckDB** eng
 
 ---
 
+## User Journeys & Onboarding
+
+New to DuckLens? Follow the step-by-step guides in [docs/user-journeys/](docs/user-journeys/README.md):
+1. [Your First 5 Minutes (Local Files, Grid & Profiling)](docs/user-journeys/01-first-5-minutes-local-files.md)
+2. [Power SQL, Parameters & Query Profiler](docs/user-journeys/02-sql-workbench-and-profiler.md)
+3. [S3, Lakehouse (Delta/Iceberg), DB Attach & Unity Catalog](docs/user-journeys/03-s3-lakehouse-and-unity-catalog.md)
+4. [Python Notebooks & Live Dashboards](docs/user-journeys/04-notebooks-and-dashboards.md)
+5. [Operating DuckLens Safely (Security, Storage & Observability)](docs/user-journeys/05-admin-security-and-storage.md)
+
+---
+
 ## Local Install & Run
 
 ### Prerequisites

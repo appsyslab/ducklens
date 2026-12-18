@@ -58,6 +58,19 @@ export interface Notebook {
   updated_at: string;
 }
 
+export interface DataDiff {
+  id: number;
+  user_id: number;
+  workspace_id: number;
+  name: string;
+  left_target_json: string;
+  right_target_json: string;
+  key_columns_json: string;
+  sample_pct: number;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface DataSource {
   id: number;
   user_id: number;
@@ -229,6 +242,61 @@ export interface SummaryResult {
   source_warnings?: SourceWarning[];
 }
 
+export interface DiffTarget {
+  kind: 'source' | 'uc' | 'workspace_table' | 'sql';
+  name?: string;
+  catalog?: string;
+  schema?: string;
+  table?: string;
+  sql?: string;
+}
+
+export interface DiffRequest {
+  left: DiffTarget;
+  right: DiffTarget;
+  key_columns: string[];
+  sample_pct: number;
+  max_changed_rows: number;
+}
+
+export interface DiffSchemaChange {
+  column: string;
+  change_type: 'added' | 'removed' | 'type_changed';
+  left_type?: string;
+  right_type?: string;
+}
+
+export interface DiffCellSample {
+  key: string;
+  before: unknown;
+  after: unknown;
+}
+
+export interface DiffColumnStat {
+  column: string;
+  changed_rows: number;
+  changed_pct: number;
+  samples: DiffCellSample[];
+}
+
+export interface DiffResult {
+  left_columns: ColumnInfo[];
+  right_columns: ColumnInfo[];
+  schema_changes: DiffSchemaChange[];
+  left_only_count: number;
+  right_only_count: number;
+  changed_row_count: number;
+  unchanged_row_count: number;
+  total_left_rows: number;
+  total_right_rows: number;
+  column_stats: DiffColumnStat[];
+  changed_rows_columns: ColumnInfo[];
+  changed_rows: unknown[][];
+  sample_pct: number;
+  duration_ms: number;
+  source_warnings?: SourceWarning[];
+}
+
 export interface StorageStats {
   mode: 'local' | 'memory' | (string & {});
   workspace_id: number;
@@ -314,6 +382,7 @@ export interface WorkbenchPageProps {
   savedQueries: SavedQuery[];
   visualizations: Visualization[];
   notebooks: Notebook[];
+  dataDiffs: DataDiff[];
   history: QueryHistoryItem[];
   demoPath: string;
   storageStats: StorageStats;

@@ -65,3 +65,20 @@ type Notebook struct {
 func (Notebook) Table() string {
 	return "notebooks"
 }
+
+type DataDiff struct {
+	ID              int64     `json:"id"`
+	UserID          int64     `json:"user_id"`
+	WorkspaceID     int64     `json:"workspace_id"`
+	Name            string    `json:"name"`
+	LeftTargetJSON  string    `json:"left_target_json"`
+	RightTargetJSON string    `json:"right_target_json"`
+	KeyColumnsJSON  string    `json:"key_columns_json"`
+	SamplePct       int       `json:"sample_pct"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+func (DataDiff) Table() string {
+	return "data_diffs"
+}

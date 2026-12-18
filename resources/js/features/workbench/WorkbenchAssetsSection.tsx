@@ -1,6 +1,7 @@
 import { Plus } from 'lucide-react';
 import { memo } from 'react';
-import type { Notebook, SavedQuery, Visualization } from '../../types';
+import type { DataDiff, Notebook, SavedQuery, Visualization } from '../../types';
+import DataDiffsSection from '../diff/DataDiffsSection';
 import VisualizationsSection from '../dashboards/VisualizationsSection';
 import NotebooksSection from '../notebooks/NotebooksSection';
 import SavedQueriesSection from '../sql/SavedQueriesSection';
@@ -12,11 +13,14 @@ export interface WorkbenchAssetsSectionProps {
   isNotebooksTabActive: boolean;
   savedQueries: SavedQuery[];
   visualizations: Visualization[];
+  dataDiffs?: DataDiff[];
   onOpenNotebook: (nb: Notebook | null) => void;
   onDeleteNotebook: (id: number) => void;
   onOpenSavedQuery: (sq: SavedQuery) => void;
   onDeleteSavedQuery: (id: number) => void;
   onOpenSavedVisualization: (v: Visualization) => void;
+  onOpenDataDiff?: (diff: DataDiff) => void;
+  onDeleteDataDiff?: (id: number) => void;
 }
 
 function WorkbenchAssetsSection({
@@ -26,13 +30,17 @@ function WorkbenchAssetsSection({
   isNotebooksTabActive,
   savedQueries,
   visualizations,
+  dataDiffs = [],
   onOpenNotebook,
   onDeleteNotebook,
   onOpenSavedQuery,
   onDeleteSavedQuery,
   onOpenSavedVisualization,
+  onOpenDataDiff,
+  onDeleteDataDiff,
 }: WorkbenchAssetsSectionProps) {
-  const totalAssets = savedQueries.length + visualizations.length + notebooks.length;
+  const totalAssets =
+    savedQueries.length + visualizations.length + notebooks.length + dataDiffs.length;
 
   return (
     <div className="p-3 space-y-2.5">
@@ -76,6 +84,13 @@ function WorkbenchAssetsSection({
             visualizations={visualizations}
             onOpen={onOpenSavedVisualization}
           />
+          {onOpenDataDiff && onDeleteDataDiff && (
+            <DataDiffsSection
+              dataDiffs={dataDiffs}
+              onOpen={onOpenDataDiff}
+              onDelete={onDeleteDataDiff}
+            />
+          )}
         </div>
       )}
     </div>

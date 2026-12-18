@@ -1,6 +1,7 @@
 import { Head, router, usePage } from '@inertiajs/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useDashboards } from '../features/dashboards/useDashboards';
+import { useDataDiff } from '../features/diff/useDataDiff';
 import { useNotebooks } from '../features/notebooks/useNotebooks';
 import { ResultsProvider } from '../features/results/ResultsContext';
 import ResultsPane from '../features/results/ResultsPane';
@@ -39,6 +40,7 @@ export default function Workbench({
   savedQueries: initialSavedQueries,
   visualizations: initialVisualizations,
   notebooks: initialNotebooks,
+  dataDiffs: initialDataDiffs,
   history: initialHistory,
   demoPath,
   storageStats: initialStorageStats,
@@ -79,6 +81,7 @@ export default function Workbench({
     workspaceId: activeWorkspace.id,
     initialVisualizations,
   });
+  const diffState = useDataDiff({ workspaceId: activeWorkspace.id, initialDataDiffs });
 
   const resultsState = useResultsState({
     workspaceId: activeWorkspace.id,
@@ -206,18 +209,9 @@ export default function Workbench({
     [activeWorkspace.id, switchWorkspace],
   );
 
-  const openNotebook = useCallback(
-    (nb: Notebook | null) => {
-      notebooksState.setActiveNotebook(nb);
-      resultsState.setActiveTab('notebooks');
-    },
-    [notebooksState.setActiveNotebook, resultsState.setActiveTab],
-  );
-
-  const handleNewNotebook = useCallback(
-    () => notebooksState.setActiveNotebook(null),
-    [notebooksState.setActiveNotebook],
-  );
+  const openNotebook = useCallback((nb: Notebook | null) => { notebooksState.setActiveNotebook(nb); resultsState.setActiveTab('notebooks'); }, [notebooksState.setActiveNotebook, resultsState.setActiveTab]);
+  const handleNewNotebook = useCallback(() => notebooksState.setActiveNotebook(null), [notebooksState.setActiveNotebook]);
+  const openDataDiff = useCallback((d: Parameters<typeof diffState.loadDiff>[0]) => { diffState.loadDiff(d); resultsState.setActiveTab('diff'); }, [diffState.loadDiff, resultsState.setActiveTab]);
 
   const openSavedVisualization = useCallback(
     (v: Visualization) => {
@@ -245,7 +239,9 @@ export default function Workbench({
   );
 
   const showSqlConsole =
-    resultsState.activeTab !== 'notebooks' && resultsState.activeTab !== 'dashboard';
+    resultsState.activeTab !== 'notebooks' &&
+    resultsState.activeTab !== 'dashboard' &&
+    resultsState.activeTab !== 'diff';
 
   return (
     <ResultsProvider state={resultsState} activeSqlTabId={sqlState.activeSqlTabId}>
@@ -311,11 +307,14 @@ export default function Workbench({
                     isNotebooksTabActive={resultsState.activeTab === 'notebooks'}
                     savedQueries={sqlState.savedQueries}
                     visualizations={dashboardsState.visualizations}
+                    dataDiffs={diffState.dataDiffs}
                     onOpenNotebook={openNotebook}
                     onDeleteNotebook={notebooksState.deleteNotebook}
                     onOpenSavedQuery={sqlState.openSavedQuery}
                     onDeleteSavedQuery={sqlState.deleteSavedQuery}
                     onOpenSavedVisualization={openSavedVisualization}
+                    onOpenDataDiff={openDataDiff}
+                    onDeleteDataDiff={diffState.deleteDiff}
                   />
                 }
               />
@@ -360,6 +359,8 @@ export default function Workbench({
                 onNotebookSaved={notebooksState.handleNotebookSaved}
                 onNewNotebook={handleNewNotebook}
                 onRerunSummary={handleRerunSummary}
+                diff={diffState}
+                diffTargets={{ sources: sourcesState.sources, workspaceTables: sourcesState.workspaceTables, ucConnections: sourcesState.ucConnections, ucTables: sourcesState.ucTables }}
               />
             </main>
           </div>

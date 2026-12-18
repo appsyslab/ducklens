@@ -7,6 +7,7 @@ import (
 	"go.laravel.com/web"
 
 	"github.com/appsyslab/ducklens/handlers/dashboards"
+	"github.com/appsyslab/ducklens/handlers/datadiffs"
 	"github.com/appsyslab/ducklens/handlers/datasources"
 	"github.com/appsyslab/ducklens/handlers/dbtables"
 	"github.com/appsyslab/ducklens/handlers/filedialogs"
@@ -84,6 +85,9 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Post("/workspaces/{workspace}/tables/drop", workspacetables.Destroy).Name("workspaces.tables.drop")
 		route.Post("/workspaces/{workspace}/saved-queries", savedqueries.Store).Name("savedqueries.store")
 		route.Delete("/saved-queries/{savedQuery}", savedqueries.Destroy).Name("savedqueries.destroy")
+		route.Post("/workspaces/{workspace}/diffs/run", datadiffs.Run).Name("datadiffs.run")
+		route.Post("/workspaces/{workspace}/diffs", datadiffs.Store).Name("datadiffs.store")
+		route.Delete("/diffs/{diff}", datadiffs.Destroy).Name("datadiffs.destroy")
 		route.Post("/workspaces/{workspace}/visualizations", visualizations.Store).Name("visualizations.store")
 		route.Patch("/visualizations/{visualization}", visualizations.Update).Name("visualizations.update")
 		route.Delete("/visualizations/{visualization}", visualizations.Destroy).Name("visualizations.destroy")

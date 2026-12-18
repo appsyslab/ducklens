@@ -60,9 +60,15 @@ func Store(r *web.Request) *web.Response {
 		Profile: form.Profile,
 	})
 
+	var validatedWorkspaceID *int64
+	if sc.WorkspaceID > 0 {
+		wsID := sc.WorkspaceID
+		validatedWorkspaceID = &wsID
+	}
+
 	entry := models.QueryHistory{
 		UserID:      user.ID,
-		WorkspaceID: form.WorkspaceID,
+		WorkspaceID: validatedWorkspaceID,
 		SQL:         resolvedSQL,
 		Status:      "ok",
 	}

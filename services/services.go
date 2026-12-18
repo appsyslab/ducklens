@@ -190,6 +190,9 @@ type Services struct {
 }
 
 func (s *Services) Close() error {
+	if s.DuckDB != nil {
+		_ = s.DuckDB.Close()
+	}
 	if s.PyKernel != nil {
 		s.PyKernel.ShutdownAll()
 	}

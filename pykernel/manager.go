@@ -267,6 +267,7 @@ func (m *Manager) getOrStart(key string) (*kernelProcess, error) {
 	}
 
 	cmd := exec.Command(pyBin, "-u", "-c", kernelBootstrapScript)
+	cmd.Env = sanitizedPythonEnv()
 	var stderrBuf bytes.Buffer
 	cmd.Stderr = &stderrBuf
 	stdin, err := cmd.StdinPipe()
@@ -342,4 +343,19 @@ func resolvePythonBin(configured string) (string, error) {
 		return pyBin, nil
 	}
 	return "", fmt.Errorf("Python 3 was not found (set DUCKLENS_PYTHON_BIN or create a .venv)")
+}
+
+// sanitizedPythonEnv returns a minimal environment allowlist for Python kernel
+// subprocesses so server secrets (APP_KEY, DATABASE_URL, cloud credentials) are
+// not exposed via os.environ.
+func sanitizedPythonEnv() []string {
+	allow := []string{"PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "VIRTUAL_ENV"}
+	env := make([]string, 0, len(allow)+1)
+	for _, key := range allow {
+		if val, ok := os.LookupEnv(key); ok {
+			env = append(env, key+"="+val)
+		}
+	}
+	env = append(env, "PYTHONUTF8=1")
+	return env
 }

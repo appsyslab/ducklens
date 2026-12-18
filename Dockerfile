@@ -30,8 +30,14 @@ RUN go mod download
 COPY . .
 COPY --from=frontend /src/public/build ./public/build
 
+ARG VERSION=dev
+ARG COMMIT=none
+ARG BUILD_DATE=unknown
+
 ENV CGO_ENABLED=1
-RUN go build -trimpath -o /out/ducklens .
+RUN go build -trimpath \
+    -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${BUILD_DATE}" \
+    -o /out/ducklens .
 
 # --- Stage 3: Minimal runtime image ---
 FROM debian:bookworm-slim AS runtime

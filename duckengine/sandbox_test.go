@@ -281,3 +281,32 @@ func TestSandboxExternalStorageBlocksLocalHostReads(t *testing.T) {
 		t.Logf("blocked with error: %v", err)
 	}
 }
+
+func TestValidateUserSQLHardenedFunctionsAndStatements(t *testing.T) {
+	blocked := []string{
+		"CALL duckdb_secrets()",
+		"COPY t FROM '/tmp/x.csv'",
+		"SELECT getenv('APP_KEY')",
+		"SELECT current_setting('enable_external_access')",
+		"SELECT * FROM duckdb_secrets()",
+		"SELECT * FROM duckdb_settings()",
+		"SELECT * FROM duckdb_databases()",
+		"SELECT * FROM read_text('/etc/passwd')",
+		"SELECT * FROM read_blob('/etc/passwd')",
+		"SELECT * FROM pragma_database_list()",
+	}
+	for _, sql := range blocked {
+		if err := ValidateUserSQL(sql); err == nil {
+			t.Fatalf("expected %q to be blocked by ValidateUserSQL", sql)
+		}
+	}
+
+	prefixes := sessionAllowedRemotePrefixes(&stubExternalStorage{
+		policy: StorageSandboxPolicy{NeedsExternalAccess: true},
+	}, SessionContext{})
+	for _, p := range prefixes {
+		if p == "http://" || p == "https://" {
+			t.Fatalf("did not expect %q in object-store-only remote prefixes: %v", p, prefixes)
+		}
+	}
+}

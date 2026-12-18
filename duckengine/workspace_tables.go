@@ -197,13 +197,18 @@ func (e *Engine) ListWorkspaceTables(ctx context.Context, workspaceID int64) ([]
 	ctx, cancel := context.WithTimeout(ctx, e.QueryTimeout)
 	defer cancel()
 
-	conn, _, closeFn, err := e.openSession(ctx, SessionContext{WorkspaceID: workspaceID}, false)
+	lease, err := e.acquireSession(ctx, SessionContext{WorkspaceID: workspaceID}, sessionOpenOptions{})
 	if err != nil {
 		return nil, err
 	}
-	defer closeFn()
+	defer lease.release()
 
-	return queryWorkspaceTablesOnConn(ctx, conn)
+	tables, err := queryWorkspaceTablesOnConn(ctx, lease.conn)
+	if err != nil {
+		lease.taint()
+		return nil, err
+	}
+	return tables, nil
 }
 
 // SampleWorkspaceTable returns a paginated sample of rows from a persistent workspace table or view.
@@ -296,14 +301,16 @@ func (e *Engine) DropWorkspaceTable(ctx context.Context, workspaceID int64, sche
 	ctx, cancel := context.WithTimeout(ctx, e.QueryTimeout)
 	defer cancel()
 
-	conn, _, closeFn, err := e.openSession(ctx, SessionContext{WorkspaceID: workspaceID}, false)
+	lease, err := e.acquireSession(ctx, SessionContext{WorkspaceID: workspaceID}, sessionOpenOptions{})
 	if err != nil {
 		return err
 	}
-	defer closeFn()
+	defer lease.release()
+	conn := lease.conn
 
 	tables, err := queryWorkspaceTablesOnConn(ctx, conn)
 	if err != nil {
+		lease.taint()
 		return err
 	}
 	var found *WorkspaceTableInfo
@@ -333,6 +340,7 @@ func (e *Engine) DropWorkspaceTable(ctx context.Context, workspaceID int64, sche
 	}
 
 	if _, err := conn.ExecContext(ctx, stmt); err != nil {
+		lease.taint()
 		return fmt.Errorf("dropping %s %s.%s: %w", strings.ToLower(normalizedType), schema, table, err)
 	}
 	return nil

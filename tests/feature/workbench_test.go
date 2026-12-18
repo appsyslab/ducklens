@@ -634,6 +634,65 @@ func TestSharedModeSecurityHardening(t *testing.T) {
 	}
 }
 
+func TestV1SecurityHardeningHeadersSSRFAndRateLimit(t *testing.T) {
+	client := tests.New(t, laraveltest.Env(map[string]string{
+		"DUCKLENS_MODE":               "shared",
+		"DUCKLENS_ALLOW_REGISTRATION": "true",
+	}))
+
+	// 1. Security headers are present on web responses.
+	loginRes := client.Get("/login").AssertOK()
+	if loginRes.Header.Get("Referrer-Policy") != "strict-origin-when-cross-origin" {
+		t.Fatalf("expected Referrer-Policy header, got %q", loginRes.Header.Get("Referrer-Policy"))
+	}
+	if loginRes.Header.Get("Permissions-Policy") == "" {
+		t.Fatalf("expected Permissions-Policy header")
+	}
+	if !strings.Contains(loginRes.Header.Get("Content-Security-Policy"), "default-src 'self'") {
+		t.Fatalf("expected Content-Security-Policy header, got %q", loginRes.Header.Get("Content-Security-Policy"))
+	}
+
+	// 2. Registration rate limiting triggers after 5 attempts.
+	for i := 0; i < 5; i++ {
+		client.PostJSON("/register", map[string]any{
+			"name":                  "User",
+			"email":                 "invalid-email",
+			"password":              "short",
+			"password_confirmation": "short",
+		}).AssertUnprocessable()
+	}
+	throttled := client.PostJSON("/register", map[string]any{
+		"name":                  "User",
+		"email":                 "user@example.com",
+		"password":              "password123",
+		"password_confirmation": "password123",
+	}).AssertUnprocessable()
+	if !strings.Contains(throttled.Body, "Too many registration attempts") {
+		t.Fatalf("expected registration rate-limit message, got %s", throttled.Body)
+	}
+
+	// 3. Shared mode blocks SSRF on S3 profile, UC connection, and S3 browser endpoints.
+	user := client.Create(factories.User)
+	authed := client.ActingAs(&user)
+
+	authed.PostJSON("/s3-profiles", map[string]any{
+		"name":      "meta_ssrf",
+		"auth_type": "anonymous",
+		"endpoint":  "http://169.254.169.254/latest/meta-data/",
+	}).AssertUnprocessable()
+
+	authed.PostJSON("/uc-connections", map[string]any{
+		"name":         "uc_ssrf",
+		"endpoint":     "http://127.0.0.1:8080/api/2.1/unity-catalog",
+		"catalog_name": "main",
+		"token":        "tok",
+	}).AssertUnprocessable()
+
+	authed.PostJSON("/s3/browse", map[string]any{
+		"prefix": "http://169.254.169.254/latest/meta-data/",
+	}).AssertUnprocessable()
+}
+
 func itoa(n int64) string {
 	b, _ := json.Marshal(n)
 	return string(b)

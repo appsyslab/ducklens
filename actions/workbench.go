@@ -90,6 +90,7 @@ func LoadUserContext(ctx context.Context, userID int64) (duckengine.SessionConte
 	}
 
 	return duckengine.SessionContext{
+		UserID:        userID,
 		Sources:       sourceSpecs,
 		Secrets:       secretSpecs,
 		UCConnections: ucSpecs,

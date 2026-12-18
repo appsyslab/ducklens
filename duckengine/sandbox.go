@@ -16,9 +16,10 @@ type sqlToken struct {
 
 // ValidateUserSQL validates user-supplied SQL before execution in sandboxed mode.
 // It strips SQL comments and string literals, splits statements on unquoted
-// semicolons, and rejects administrative, extension, catalog-attachment, and
-// file-export statements (INSTALL, LOAD, ATTACH, DETACH, PRAGMA, SET, RESET,
-// EXPORT, CREATE/DROP SECRET, and COPY ... TO).
+// semicolons, and rejects administrative, extension, catalog-attachment,
+// file-export/import statements (INSTALL, LOAD, ATTACH, DETACH, PRAGMA, SET,
+// RESET, EXPORT, CALL, CREATE/DROP SECRET, and COPY), as well as sensitive
+// built-in inspection and host-file/env functions.
 func ValidateUserSQL(rawSQL string) error {
 	stmts := tokenizeSQLStatements(rawSQL)
 	for _, stmt := range stmts {
@@ -26,33 +27,57 @@ func ValidateUserSQL(rawSQL string) error {
 			continue
 		}
 		first := stmt[0]
-		if first.quoted {
-			continue
-		}
-		switch first.text {
-		case "INSTALL", "LOAD", "ATTACH", "DETACH", "PRAGMA", "SET", "RESET", "EXPORT":
-			return fmt.Errorf("SQL statement %s is not allowed in sandboxed mode", first.text)
-		case "FORCE":
-			if len(stmt) > 1 && !stmt[1].quoted && stmt[1].text == "INSTALL" {
-				return fmt.Errorf("SQL statement FORCE INSTALL is not allowed in sandboxed mode")
-			}
-		case "COPY":
-			for _, tok := range stmt[1:] {
-				if !tok.quoted && tok.text == "TO" {
-					return fmt.Errorf("COPY ... TO statements are not allowed in sandboxed mode; use the Export action instead")
+		if !first.quoted {
+			switch first.text {
+			case "INSTALL", "LOAD", "ATTACH", "DETACH", "PRAGMA", "SET", "RESET", "EXPORT", "CALL":
+				return fmt.Errorf("SQL statement %s is not allowed in sandboxed mode", first.text)
+			case "FORCE":
+				if len(stmt) > 1 && !stmt[1].quoted && stmt[1].text == "INSTALL" {
+					return fmt.Errorf("SQL statement FORCE INSTALL is not allowed in sandboxed mode")
+				}
+			case "COPY":
+				for _, tok := range stmt[1:] {
+					if !tok.quoted && (tok.text == "TO" || tok.text == "FROM") {
+						return fmt.Errorf("COPY ... %s statements are not allowed in sandboxed mode", tok.text)
+					}
+				}
+			case "CREATE":
+				if isSecretDDL(stmt) {
+					return fmt.Errorf("SQL statement CREATE SECRET is not allowed in sandboxed mode")
+				}
+			case "DROP":
+				if isSecretDDL(stmt) {
+					return fmt.Errorf("SQL statement DROP SECRET is not allowed in sandboxed mode")
 				}
 			}
-		case "CREATE":
-			if isSecretDDL(stmt) {
-				return fmt.Errorf("SQL statement CREATE SECRET is not allowed in sandboxed mode")
+		}
+
+		for _, tok := range stmt {
+			if tok.quoted {
+				continue
 			}
-		case "DROP":
-			if isSecretDDL(stmt) {
-				return fmt.Errorf("SQL statement DROP SECRET is not allowed in sandboxed mode")
+			if isBlockedSandboxFunction(tok.text) {
+				return fmt.Errorf("SQL function %s is not allowed in sandboxed mode", tok.text)
 			}
 		}
 	}
 	return nil
+}
+
+func isBlockedSandboxFunction(ident string) bool {
+	switch ident {
+	case "GETENV",
+		"CURRENT_SETTING",
+		"SET_CONFIG",
+		"DUCKDB_SECRETS",
+		"DUCKDB_SETTINGS",
+		"DUCKDB_DATABASES",
+		"DUCKDB_EXTENSIONS",
+		"READ_TEXT",
+		"READ_BLOB":
+		return true
+	}
+	return strings.HasPrefix(ident, "PRAGMA_")
 }
 
 func isSecretDDL(stmt []sqlToken) bool {
@@ -258,6 +283,53 @@ func sessionNeedsExternalAccess(storage StorageBackend, sc SessionContext) bool 
 	return false
 }
 
+func sessionAllowedRemotePrefixes(storage StorageBackend, sc SessionContext) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	add := func(prefix string) {
+		if _, exists := seen[prefix]; exists {
+			return
+		}
+		seen[prefix] = struct{}{}
+		out = append(out, prefix)
+	}
+
+	objectStorePrefixes := []string{"s3://", "r2://", "gs://", "gcs://", "az://", "abfs://", "abfss://"}
+	if provider, ok := storage.(SandboxPolicyProvider); ok && provider.SandboxPolicy().NeedsExternalAccess {
+		for _, p := range objectStorePrefixes {
+			add(p)
+		}
+	}
+	if len(sc.Secrets) > 0 {
+		for _, p := range objectStorePrefixes {
+			add(p)
+		}
+	}
+	if len(sc.UCConnections) > 0 {
+		add("https://")
+		for _, p := range objectStorePrefixes {
+			add(p)
+		}
+		for _, uc := range sc.UCConnections {
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(uc.Endpoint)), "http://") {
+				add("http://")
+			}
+		}
+	}
+	for _, s := range sc.Sources {
+		if strings.EqualFold(strings.TrimSpace(s.SourceType), "s3") {
+			add("s3://")
+		}
+		lower := strings.ToLower(strings.TrimSpace(s.Path))
+		for _, scheme := range []string{"s3://", "http://", "https://", "gs://", "gcs://", "az://", "abfs://", "abfss://", "r2://", "hf://"} {
+			if strings.HasPrefix(lower, scheme) {
+				add(scheme)
+			}
+		}
+	}
+	return out
+}
+
 func collectAllowedDirs(engineDirs []string, tempDir string, storage StorageBackend, extraDirs []string) []string {
 	seen := make(map[string]struct{})
 	out := make([]string, 0, len(engineDirs)+len(extraDirs)+2)
@@ -316,7 +388,7 @@ func (e *Engine) applySandboxLockdown(ctx context.Context, conn *sql.Conn, sc Se
 		entries := make([]string, 0, len(allowedDirs)+10)
 		entries = append(entries, allowedDirs...)
 		if needsExternal {
-			entries = append(entries, "s3://", "http://", "https://", "gs://", "gcs://", "az://", "abfs://", "abfss://", "r2://", "hf://")
+			entries = append(entries, sessionAllowedRemotePrefixes(e.Storage, sc)...)
 		}
 		quoted := make([]string, len(entries))
 		for i, d := range entries {

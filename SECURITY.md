@@ -29,14 +29,14 @@ DuckLens supports two explicit deployment modes controlled by `DUCKLENS_MODE`:
 
 ### Shared / Container Mode (`DUCKLENS_MODE=shared`)
 - Required whenever binding to a non-loopback interface (Docker containers, private team servers, VMs).
-- **DuckDB Session Sandboxing:** After trusted engine setup (workspace database attach, configured extensions, secrets, and views), DuckLens disables extension auto-install/auto-load/community extensions, restricts local filesystem access via `allowed_directories` (or disables `LocalFileSystem`), locks configuration (`SET lock_configuration = true`), and validates user SQL to reject `INSTALL`, `LOAD`, `ATTACH`, `DETACH`, `PRAGMA`, `SET`, `RESET`, `EXPORT`, `CREATE/DROP SECRET`, and user-issued `COPY ... TO` statements.
+- **DuckDB Session Sandboxing:** After trusted engine setup (workspace database attach, configured extensions, secrets, and views), DuckLens disables extension auto-install/auto-load/community extensions, restricts local filesystem access via `allowed_directories` (or disables `LocalFileSystem`), locks configuration (`SET lock_configuration = true`), and validates user SQL to reject `INSTALL`, `LOAD`, `ATTACH`, `DETACH`, `PRAGMA`, `SET`, `RESET`, `EXPORT`, `CALL`, `CREATE/DROP SECRET`, `COPY ... TO/FROM`, and sensitive inspection/file/env functions (`getenv`, `current_setting`, `duckdb_secrets`, `duckdb_settings`, `duckdb_databases`, `read_text`, `read_blob`).
 - **Closed Registration by Default:** `/register` returns `403 Forbidden` unless `DUCKLENS_ALLOW_REGISTRATION=true` is explicitly set. To bootstrap an initial administrator account in a fresh shared deployment, temporarily set `DUCKLENS_ALLOW_REGISTRATION=true` and `DUCKLENS_ADMIN_EMAILS="admin@example.com"`, register the admin account, and then remove `DUCKLENS_ALLOW_REGISTRATION=true`.
 - **Python Disabled by Default:** Python notebook cells execute arbitrary Python code in a host/container subprocess and are **not** sandboxed. Keep `DUCKLENS_ENABLE_PYTHON=false` in shared deployments unless every user is fully trusted and the process runs inside an isolated container/VM.
 - **Explicit Admin Allowlist:** When `DUCKLENS_ADMIN_EMAILS` is empty in `shared` mode, no user has access to `/admin/observability` or `/admin/python/install`.
 
 ## Hardening Checklist for Shared Deployments
 
-1. Place DuckLens behind a TLS-terminating reverse proxy with network access controls (VPN, Zero Trust, or private VPC).
+1. Place DuckLens behind a TLS-terminating reverse proxy with network access controls (VPN, Zero Trust, or private VPC), and set `SESSION_SECURE_COOKIE=true` (and `APP_URL=https://...`).
 2. Set a unique, persistent `APP_KEY` (`./app key:generate`).
 3. Set `DUCKLENS_MODE=shared`, `DUCKLENS_ALLOW_REGISTRATION=false`, and `DUCKLENS_ENABLE_PYTHON=false`.
 4. Set `DUCKLENS_ADMIN_EMAILS` to explicit administrator email addresses.

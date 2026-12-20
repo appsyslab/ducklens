@@ -1,12 +1,14 @@
 package registrations
 
 import (
+	"errors"
 	"net/http"
 
 	"go.laravel.com/auth"
 	"go.laravel.com/hash"
 	"go.laravel.com/inertia"
 	"go.laravel.com/model"
+	"go.laravel.com/rate"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
@@ -25,7 +27,7 @@ func (f *SignUp) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.Name, rule.Required, rule.Max(255)),
 		rule.Field(&f.Email, rule.Required, rule.Email, model.Unique[models.User]()),
-		rule.Field(&f.Password, rule.Required, rule.Min(8), hash.Password, rule.Confirmed),
+		rule.Field(&f.Password, rule.Required, rule.Min(8), rule.Max(72), hash.Password, rule.Confirmed),
 	)
 }
 
@@ -46,6 +48,17 @@ func Store(r *web.Request) *web.Response {
 	if !services.From(r).Security.RegistrationEnabled {
 		return registrationDisabledResponse()
 	}
+
+	limit := rate.PerMinute(5)
+	key := "register:" + r.IP()
+	if _, err := rate.Check(r, key, limit); err != nil {
+		if tooMany, ok := errors.AsType[*rate.TooManyAttemptsError](err); ok {
+			return web.Fail(tooMany.On("email", "Too many registration attempts. Please try again in a minute."))
+		}
+		return web.Fail(err)
+	}
+	_ = rate.Hit(r, key, limit)
+
 	form, err := r.Validate[SignUp]()
 	if err != nil {
 		return web.Fail(err)

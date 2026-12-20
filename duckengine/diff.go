@@ -105,28 +105,39 @@ func (e *Engine) RunDataDiff(ctx context.Context, sc SessionContext, req DiffReq
 	ctx, cancel := context.WithTimeout(ctx, e.QueryTimeout)
 	defer cancel()
 
-	conn, warnings, closeFn, err := e.openSession(ctx, sc, false)
+	lease, err := e.acquireSession(ctx, sc, sessionOpenOptions{})
 	if err != nil {
 		return DiffResult{}, err
 	}
-	defer closeFn()
+	defer lease.release()
+	conn, warnings := lease.conn, lease.warnings
 
 	start := time.Now()
 
 	if err := createDiffRelation(ctx, conn, diffLeftView, leftSelect, samplePct); err != nil {
+		lease.taint()
 		return DiffResult{}, fmt.Errorf("preparing left target: %w", err)
 	}
 	defer func() {
-		_, _ = conn.ExecContext(context.Background(), fmt.Sprintf(`DROP VIEW IF EXISTS %s`, diffLeftView))
-		_, _ = conn.ExecContext(context.Background(), fmt.Sprintf(`DROP TABLE IF EXISTS %s`, diffLeftView))
+		if _, err := conn.ExecContext(context.Background(), fmt.Sprintf(`DROP VIEW IF EXISTS %s`, diffLeftView)); err != nil {
+			lease.taint()
+		}
+		if _, err := conn.ExecContext(context.Background(), fmt.Sprintf(`DROP TABLE IF EXISTS %s`, diffLeftView)); err != nil {
+			lease.taint()
+		}
 	}()
 
 	if err := createDiffRelation(ctx, conn, diffRightView, rightSelect, samplePct); err != nil {
+		lease.taint()
 		return DiffResult{}, fmt.Errorf("preparing right target: %w", err)
 	}
 	defer func() {
-		_, _ = conn.ExecContext(context.Background(), fmt.Sprintf(`DROP VIEW IF EXISTS %s`, diffRightView))
-		_, _ = conn.ExecContext(context.Background(), fmt.Sprintf(`DROP TABLE IF EXISTS %s`, diffRightView))
+		if _, err := conn.ExecContext(context.Background(), fmt.Sprintf(`DROP VIEW IF EXISTS %s`, diffRightView)); err != nil {
+			lease.taint()
+		}
+		if _, err := conn.ExecContext(context.Background(), fmt.Sprintf(`DROP TABLE IF EXISTS %s`, diffRightView)); err != nil {
+			lease.taint()
+		}
 	}()
 
 	leftCols, err := describeRelation(ctx, conn, diffLeftView)

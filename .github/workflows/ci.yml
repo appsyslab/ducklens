@@ -13,6 +13,7 @@ permissions:
 jobs:
   go:
     name: Go (${{ matrix.os }})
+    needs: frontend
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -25,6 +26,12 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Download Vite build
+        uses: actions/download-artifact@v4
+        with:
+          name: vite-build
+          path: public/build
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -61,6 +68,13 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Upload Vite build
+        uses: actions/upload-artifact@v4
+        with:
+          name: vite-build
+          path: public/build
+          include-hidden-files: true
 
   typegen:
     name: Typegen Drift Check

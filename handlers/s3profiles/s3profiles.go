@@ -12,6 +12,7 @@ import (
 
 	"github.com/appsyslab/ducklens/models"
 	"github.com/appsyslab/ducklens/policies"
+	"github.com/appsyslab/ducklens/services"
 )
 
 type CreateProfile struct {
@@ -42,6 +43,13 @@ func Store(r *web.Request) *web.Response {
 	form, err := r.Validate[CreateProfile]()
 	if err != nil {
 		return web.Fail(err)
+	}
+
+	if endpoint := strings.TrimSpace(form.Endpoint); endpoint != "" {
+		allowPrivate := !services.From(r).Security.IsSharedMode()
+		if err := services.ValidateExternalURL(endpoint, true, allowPrivate); err != nil {
+			return web.Invalid("endpoint", err.Error())
+		}
 	}
 
 	name := strings.TrimSpace(form.Name)

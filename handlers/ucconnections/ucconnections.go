@@ -13,6 +13,7 @@ import (
 	"github.com/appsyslab/ducklens/duckengine"
 	"github.com/appsyslab/ducklens/models"
 	"github.com/appsyslab/ducklens/policies"
+	"github.com/appsyslab/ducklens/services"
 )
 
 type CreateUCConnection struct {
@@ -39,6 +40,11 @@ func Store(r *web.Request) *web.Response {
 	form, err := r.Validate[CreateUCConnection]()
 	if err != nil {
 		return web.Fail(err)
+	}
+
+	isShared := services.From(r).Security.IsSharedMode()
+	if err := services.ValidateExternalURL(form.Endpoint, !isShared, !isShared); err != nil {
+		return web.Invalid("endpoint", err.Error())
 	}
 
 	name := strings.TrimSpace(form.Name)

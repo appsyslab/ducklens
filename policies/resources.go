@@ -106,3 +106,15 @@ func DeleteDataDiff(diff *models.DataDiff) auth.Ability[models.User] {
 		return owns(user, diff.UserID)
 	}
 }
+
+func AccessContract(contract *models.Contract) auth.Ability[models.User] {
+	return func(_ context.Context, user *models.User) error {
+		return owns(user, contract.UserID)
+	}
+}
+
+func DeleteContract(contract *models.Contract) auth.Ability[models.User] {
+	return func(_ context.Context, user *models.User) error {
+		return owns(user, contract.UserID)
+	}
+}

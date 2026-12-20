@@ -29,6 +29,8 @@ var registry = []namedType{
 	{"Visualization", reflect.TypeOf(models.Visualization{})},
 	{"Notebook", reflect.TypeOf(models.Notebook{})},
 	{"DataDiff", reflect.TypeOf(models.DataDiff{})},
+	{"Contract", reflect.TypeOf(models.Contract{})},
+	{"ContractRun", reflect.TypeOf(models.ContractRun{})},
 	{"DataSource", reflect.TypeOf(models.DataSource{})},
 	{"S3Profile", reflect.TypeOf(models.S3Profile{})},
 	{"UCConnection", reflect.TypeOf(models.UCConnection{})},
@@ -53,6 +55,13 @@ var registry = []namedType{
 	{"DiffCellSample", reflect.TypeOf(duckengine.DiffCellSample{})},
 	{"DiffColumnStat", reflect.TypeOf(duckengine.DiffColumnStat{})},
 	{"DiffResult", reflect.TypeOf(duckengine.DiffResult{})},
+	{"ContractDataset", reflect.TypeOf(duckengine.ContractDataset{})},
+	{"ContractRowCountRule", reflect.TypeOf(duckengine.ContractRowCountRule{})},
+	{"ContractColumnRule", reflect.TypeOf(duckengine.ContractColumnRule{})},
+	{"ContractQualityRule", reflect.TypeOf(duckengine.ContractQualityRule{})},
+	{"ContractSpec", reflect.TypeOf(duckengine.ContractSpec{})},
+	{"ContractCheckResult", reflect.TypeOf(duckengine.ContractCheckResult{})},
+	{"ContractRunResult", reflect.TypeOf(duckengine.ContractRunResult{})},
 	{"StorageStats", reflect.TypeOf(duckengine.StorageStats{})},
 	{"OtelConfigSnapshot", reflect.TypeOf(telemetry.OtelConfigSnapshot{})},
 	{"TelemetryStats", reflect.TypeOf(telemetry.TelemetryStats{})},
@@ -78,6 +87,10 @@ var unionOverrides = map[string]string{
 	"QueryParam.type":                "'string' | 'number' | 'boolean' | 'date' | 'identifier'",
 	"DiffTarget.kind":                "'source' | 'uc' | 'workspace_table' | 'sql'",
 	"DiffSchemaChange.change_type":   "'added' | 'removed' | 'type_changed'",
+	"Contract.last_status":           "'' | 'passed' | 'failed' | 'warn'",
+	"ContractRun.status":             "'passed' | 'failed' | 'warn'",
+	"ContractCheckResult.severity":   "'error' | 'warn'",
+	"ContractQualityRule.severity":   "'error' | 'warn'",
 }
 
 func main() {

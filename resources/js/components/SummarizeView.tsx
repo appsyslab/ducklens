@@ -1,4 +1,4 @@
-import { Activity, AlertTriangle, BarChart3, CheckCircle2, KeyRound, Loader2, RefreshCw } from 'lucide-react';
+import { Activity, AlertTriangle, BarChart3, CheckCircle2, KeyRound, Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useMemo } from 'react';
 import type { HistogramBin, SummaryColumn, SummaryResult, TopValue } from '../types';
 
@@ -9,6 +9,8 @@ interface SummarizeViewProps {
   samplePercent: number;
   onSamplePercentChange: (pct: number) => void;
   onRerun: () => void;
+  onGenerateContract?: () => void;
+  generatingContract?: boolean;
 }
 
 type QualityKind = 'all_null' | 'high_null' | 'constant' | 'unique_id' | 'skewed';
@@ -250,6 +252,8 @@ export default function SummarizeView({
   samplePercent,
   onSamplePercentChange,
   onRerun,
+  onGenerateContract,
+  generatingContract,
 }: SummarizeViewProps) {
   const columnBadges = useMemo(() => {
     const map = new Map<string, QualityBadge[]>();
@@ -327,6 +331,17 @@ export default function SummarizeView({
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             {loading ? 'Profiling...' : 'Run Summarize'}
           </button>
+          {onGenerateContract && summary && summary.columns.length > 0 && (
+            <button
+              type="button"
+              onClick={onGenerateContract}
+              disabled={generatingContract || loading}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 disabled:opacity-50 px-3 py-1 text-xs font-semibold text-cyan-700 dark:text-cyan-300 transition cursor-pointer"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              {generatingContract ? 'Generating...' : 'Generate Contract'}
+            </button>
+          )}
         </div>
       </div>
 

@@ -1,0 +1,40 @@
+name: DuckLens Data Checks
+
+on:
+  pull_request:
+    paths:
+      - "contracts/**"
+      - "diffs/**"
+      - "queries/**"
+      - "sources.yaml"
+      - "ducklens.yaml"
+  push:
+    branches: [main]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Build ducklens CLI
+        run: go build -o /usr/local/bin/ducklens .
+
+      - name: Validate workspace layout
+        run: ducklens open . --json
+
+      - name: Run ODCS v3 data contracts
+        run: ducklens check ./contracts --workspace . --strict --json
+
+      - name: Run data diff check
+        run: |
+          for f in ./diffs/*.yaml; do
+            [ -e "$f" ] || continue
+            ducklens diff "$f" --workspace . --fail-on-diff --json
+          done

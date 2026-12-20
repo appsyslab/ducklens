@@ -6,6 +6,7 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
+	"github.com/appsyslab/ducklens/handlers/contracts"
 	"github.com/appsyslab/ducklens/handlers/dashboards"
 	"github.com/appsyslab/ducklens/handlers/datadiffs"
 	"github.com/appsyslab/ducklens/handlers/datasources"
@@ -88,6 +89,12 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Post("/workspaces/{workspace}/diffs/run", datadiffs.Run).Name("datadiffs.run")
 		route.Post("/workspaces/{workspace}/diffs", datadiffs.Store).Name("datadiffs.store")
 		route.Delete("/diffs/{diff}", datadiffs.Destroy).Name("datadiffs.destroy")
+		route.Post("/workspaces/{workspace}/contracts/generate", contracts.Generate).Name("contracts.generate")
+		route.Post("/workspaces/{workspace}/contracts", contracts.Store).Name("contracts.store")
+		route.Put("/contracts/{contract}", contracts.Update).Name("contracts.update")
+		route.Delete("/contracts/{contract}", contracts.Destroy).Name("contracts.destroy")
+		route.Post("/contracts/{contract}/run", contracts.Run).Name("contracts.run")
+		route.Get("/contracts/{contract}/runs", contracts.Runs).Name("contracts.runs")
 		route.Post("/workspaces/{workspace}/visualizations", visualizations.Store).Name("visualizations.store")
 		route.Patch("/visualizations/{visualization}", visualizations.Update).Name("visualizations.update")
 		route.Delete("/visualizations/{visualization}", visualizations.Destroy).Name("visualizations.destroy")

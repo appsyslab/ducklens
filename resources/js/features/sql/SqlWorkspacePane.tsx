@@ -9,6 +9,7 @@ import {
   Square,
   Terminal,
   Wand2,
+  Zap,
 } from 'lucide-react';
 import { Suspense, lazy, memo, useCallback, useEffect, useRef, useState } from 'react';
 import SqlParamsBar from '../../components/SqlParamsBar';
@@ -45,6 +46,8 @@ function SqlWorkspacePane({
     setSelectedSQL,
     profileEnabled,
     setProfileEnabled,
+    instantRunEnabled,
+    setInstantRunEnabled,
     maxRows,
     setMaxRows,
     runningSQL,
@@ -147,6 +150,21 @@ function SqlWorkspacePane({
           >
             <Gauge className="h-3.5 w-3.5" />
             Profile
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setInstantRunEnabled((prev) => !prev)}
+            aria-pressed={instantRunEnabled}
+            title="Auto-run safe single SELECT/WITH queries after 400ms pause (clamped to LIMIT 1000)"
+            className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+              instantRunEnabled
+                ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-700 dark:text-emerald-200'
+                : 'border-slate-200 dark:border-white/10 bg-white/60 dark:bg-white/[0.04] text-slate-600 dark:text-slate-300 hover:border-emerald-400'
+            }`}
+          >
+            <Zap className="h-3.5 w-3.5" />
+            Instant Run
           </button>
 
           {runningSQL && (

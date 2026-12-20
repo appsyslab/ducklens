@@ -12,6 +12,7 @@ import (
 	"github.com/appsyslab/ducklens/handlers/datasources"
 	"github.com/appsyslab/ducklens/handlers/dbtables"
 	"github.com/appsyslab/ducklens/handlers/filedialogs"
+	"github.com/appsyslab/ducklens/handlers/fileuploads"
 	"github.com/appsyslab/ducklens/handlers/kernelrestarts"
 	"github.com/appsyslab/ducklens/handlers/notebookcells"
 	"github.com/appsyslab/ducklens/handlers/notebookexports"
@@ -63,6 +64,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Post("/logout", sessions.Destroy).Name("logout")
 
 		route.Post("/sources", datasources.Store).Name("sources.store")
+		route.Post("/sources/upload", fileuploads.Store).Limits(web.Limits{Uploads: 256 << 20}).Name("sources.upload")
 		route.Post("/sources/upload-zip", zipuploads.Store).Limits(web.Limits{Uploads: 128 << 20}).Name("sources.uploadzip")
 		route.Patch("/sources/{source}", datasources.Update).Name("sources.update")
 		route.Delete("/sources/{source}", datasources.Destroy).Name("sources.destroy")

@@ -3,6 +3,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { activeTargetToDiffTarget, useContracts } from '../features/contracts/useContracts';
 import { useDashboards } from '../features/dashboards/useDashboards';
 import { useDataDiff } from '../features/diff/useDataDiff';
+import FileDropOverlay from '../features/filedrop/FileDropOverlay';
+import { useGlobalFileDrop } from '../features/filedrop/useGlobalFileDrop';
 import { useNotebooks } from '../features/notebooks/useNotebooks';
 import { ResultsProvider } from '../features/results/ResultsContext';
 import ResultsPane from '../features/results/ResultsPane';
@@ -232,6 +234,9 @@ export default function Workbench({
     resultsState.setTabResult(sqlState.activeSqlTabId, null);
     resultsState.setActiveTab('visualizations');
   }, [dashboardsState.setActiveSavedViz, sqlState.setSql, sqlState.setActiveParams, sqlState.activeSqlTabId, resultsState.setTabResult, resultsState.setActiveTab]);
+  const handleRunDropPreview = useCallback((sql: string) => { sqlState.setSql(sql); void sqlState.runSQL(sql); }, [sqlState.setSql, sqlState.runSQL]);
+  const handleAttachedDBCreated = useCallback((src: DataSource) => { void sourcesState.toggleAttachedDB(src); }, [sourcesState.toggleAttachedDB]);
+  const fileDrop = useGlobalFileDrop({ workspaceId: activeWorkspace.id, existingSources: sourcesState.sources, onSourcesCreated: sourcesState.appendSources, onRunPreview: handleRunDropPreview, onSummarizeSource: resultsState.summarizeSource, onAttachedDBCreated: handleAttachedDBCreated, onError: resultsState.setErrorMsg });
   const handleRerunSummary = useCallback(() => resultsState.rerunSummary(sqlState.getSqlAndParams), [resultsState.rerunSummary, sqlState.getSqlAndParams]);
   const showSqlConsole = !['notebooks', 'dashboard', 'diff', 'contracts'].includes(resultsState.activeTab);
 
@@ -363,6 +368,7 @@ export default function Workbench({
           </div>
         </div>
 
+        <FileDropOverlay isDragging={fileDrop.isDragging} uploading={fileDrop.uploading} statusMessage={fileDrop.statusMessage} autoSummarize={fileDrop.autoSummarize} onAutoSummarizeChange={fileDrop.setAutoSummarize} />
         <WorkbenchModals
           activeWorkspace={activeWorkspace}
           workspaces={workspaces}

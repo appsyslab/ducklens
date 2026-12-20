@@ -1,5 +1,6 @@
 import { Head, router, usePage } from '@inertiajs/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { activeTargetToDiffTarget, useContracts } from '../features/contracts/useContracts';
 import { useDashboards } from '../features/dashboards/useDashboards';
 import { useDataDiff } from '../features/diff/useDataDiff';
 import { useNotebooks } from '../features/notebooks/useNotebooks';
@@ -41,6 +42,7 @@ export default function Workbench({
   visualizations: initialVisualizations,
   notebooks: initialNotebooks,
   dataDiffs: initialDataDiffs,
+  contracts: initialContracts,
   history: initialHistory,
   demoPath,
   storageStats: initialStorageStats,
@@ -82,6 +84,7 @@ export default function Workbench({
     initialVisualizations,
   });
   const diffState = useDataDiff({ workspaceId: activeWorkspace.id, initialDataDiffs });
+  const contractsState = useContracts({ workspaceId: activeWorkspace.id, initialContracts });
 
   const resultsState = useResultsState({
     workspaceId: activeWorkspace.id,
@@ -212,36 +215,24 @@ export default function Workbench({
   const openNotebook = useCallback((nb: Notebook | null) => { notebooksState.setActiveNotebook(nb); resultsState.setActiveTab('notebooks'); }, [notebooksState.setActiveNotebook, resultsState.setActiveTab]);
   const handleNewNotebook = useCallback(() => notebooksState.setActiveNotebook(null), [notebooksState.setActiveNotebook]);
   const openDataDiff = useCallback((d: Parameters<typeof diffState.loadDiff>[0]) => { diffState.loadDiff(d); resultsState.setActiveTab('diff'); }, [diffState.loadDiff, resultsState.setActiveTab]);
+  const openContract = useCallback((c: Parameters<typeof contractsState.loadContract>[0]) => { contractsState.loadContract(c); resultsState.setActiveTab('contracts'); }, [contractsState.loadContract, resultsState.setActiveTab]);
+  const handleGenerateContract = useCallback(async () => {
+    if (!resultsState.summaryResult) return;
+    const ok = await contractsState.generateFromSummary(resultsState.summaryLabel || 'data-contract', activeTargetToDiffTarget(resultsState.summaryTarget, sqlState.sql), resultsState.summaryResult);
+    if (ok) resultsState.setActiveTab('contracts');
+  }, [contractsState.generateFromSummary, resultsState.summaryLabel, resultsState.summaryResult, resultsState.summaryTarget, resultsState.setActiveTab, sqlState.sql]);
 
-  const openSavedVisualization = useCallback(
-    (v: Visualization) => {
-      dashboardsState.setActiveSavedViz(v);
-      if (v.sql) {
-        sqlState.setSql(v.sql);
-        sqlState.setActiveParams(syncParamsWithSql(v.sql, parseStoredParams(v.params_json)));
-      }
-      resultsState.setTabResult(sqlState.activeSqlTabId, null);
-      resultsState.setActiveTab('visualizations');
-    },
-    [
-      dashboardsState.setActiveSavedViz,
-      sqlState.setSql,
-      sqlState.setActiveParams,
-      sqlState.activeSqlTabId,
-      resultsState.setTabResult,
-      resultsState.setActiveTab,
-    ],
-  );
-
-  const handleRerunSummary = useCallback(
-    () => resultsState.rerunSummary(sqlState.getSqlAndParams),
-    [resultsState.rerunSummary, sqlState.getSqlAndParams],
-  );
-
-  const showSqlConsole =
-    resultsState.activeTab !== 'notebooks' &&
-    resultsState.activeTab !== 'dashboard' &&
-    resultsState.activeTab !== 'diff';
+  const openSavedVisualization = useCallback((v: Visualization) => {
+    dashboardsState.setActiveSavedViz(v);
+    if (v.sql) {
+      sqlState.setSql(v.sql);
+      sqlState.setActiveParams(syncParamsWithSql(v.sql, parseStoredParams(v.params_json)));
+    }
+    resultsState.setTabResult(sqlState.activeSqlTabId, null);
+    resultsState.setActiveTab('visualizations');
+  }, [dashboardsState.setActiveSavedViz, sqlState.setSql, sqlState.setActiveParams, sqlState.activeSqlTabId, resultsState.setTabResult, resultsState.setActiveTab]);
+  const handleRerunSummary = useCallback(() => resultsState.rerunSummary(sqlState.getSqlAndParams), [resultsState.rerunSummary, sqlState.getSqlAndParams]);
+  const showSqlConsole = !['notebooks', 'dashboard', 'diff', 'contracts'].includes(resultsState.activeTab);
 
   return (
     <ResultsProvider state={resultsState} activeSqlTabId={sqlState.activeSqlTabId}>
@@ -308,6 +299,7 @@ export default function Workbench({
                     savedQueries={sqlState.savedQueries}
                     visualizations={dashboardsState.visualizations}
                     dataDiffs={diffState.dataDiffs}
+                    contracts={contractsState.contracts}
                     onOpenNotebook={openNotebook}
                     onDeleteNotebook={notebooksState.deleteNotebook}
                     onOpenSavedQuery={sqlState.openSavedQuery}
@@ -315,6 +307,8 @@ export default function Workbench({
                     onOpenSavedVisualization={openSavedVisualization}
                     onOpenDataDiff={openDataDiff}
                     onDeleteDataDiff={diffState.deleteDiff}
+                    onOpenContract={openContract}
+                    onDeleteContract={contractsState.deleteContract}
                   />
                 }
               />
@@ -359,7 +353,9 @@ export default function Workbench({
                 onNotebookSaved={notebooksState.handleNotebookSaved}
                 onNewNotebook={handleNewNotebook}
                 onRerunSummary={handleRerunSummary}
+                onGenerateContract={handleGenerateContract}
                 diff={diffState}
+                contracts={contractsState}
                 diffTargets={{ sources: sourcesState.sources, workspaceTables: sourcesState.workspaceTables, ucConnections: sourcesState.ucConnections, ucTables: sourcesState.ucTables }}
               />
             </main>

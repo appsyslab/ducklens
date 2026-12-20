@@ -19,4 +19,5 @@ var All = []db.Migration{
 	{Name: "2026_12_10_000001_add_params_to_saved_queries_and_visualizations", Run: addParamsToSavedQueriesAndVisualizations},
 	{Name: "2026_12_12_000001_add_config_and_layout_to_visualizations", Run: addConfigAndLayoutToVisualizations},
 	{Name: "2026_12_16_000001_create_data_diffs_table", Run: createDataDiffsTable},
+	{Name: "2026_12_20_000001_create_contracts_tables", Run: createContractsTables},
 }

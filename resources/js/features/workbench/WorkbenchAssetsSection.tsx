@@ -1,6 +1,7 @@
 import { Plus } from 'lucide-react';
 import { memo } from 'react';
-import type { DataDiff, Notebook, SavedQuery, Visualization } from '../../types';
+import type { Contract, DataDiff, Notebook, SavedQuery, Visualization } from '../../types';
+import ContractsSection from '../contracts/ContractsSection';
 import DataDiffsSection from '../diff/DataDiffsSection';
 import VisualizationsSection from '../dashboards/VisualizationsSection';
 import NotebooksSection from '../notebooks/NotebooksSection';
@@ -14,6 +15,7 @@ export interface WorkbenchAssetsSectionProps {
   savedQueries: SavedQuery[];
   visualizations: Visualization[];
   dataDiffs?: DataDiff[];
+  contracts?: Contract[];
   onOpenNotebook: (nb: Notebook | null) => void;
   onDeleteNotebook: (id: number) => void;
   onOpenSavedQuery: (sq: SavedQuery) => void;
@@ -21,6 +23,8 @@ export interface WorkbenchAssetsSectionProps {
   onOpenSavedVisualization: (v: Visualization) => void;
   onOpenDataDiff?: (diff: DataDiff) => void;
   onDeleteDataDiff?: (id: number) => void;
+  onOpenContract?: (contract: Contract) => void;
+  onDeleteContract?: (id: number) => void;
 }
 
 function WorkbenchAssetsSection({
@@ -31,6 +35,7 @@ function WorkbenchAssetsSection({
   savedQueries,
   visualizations,
   dataDiffs = [],
+  contracts = [],
   onOpenNotebook,
   onDeleteNotebook,
   onOpenSavedQuery,
@@ -38,9 +43,11 @@ function WorkbenchAssetsSection({
   onOpenSavedVisualization,
   onOpenDataDiff,
   onDeleteDataDiff,
+  onOpenContract,
+  onDeleteContract,
 }: WorkbenchAssetsSectionProps) {
   const totalAssets =
-    savedQueries.length + visualizations.length + notebooks.length + dataDiffs.length;
+    savedQueries.length + visualizations.length + notebooks.length + dataDiffs.length + contracts.length;
 
   return (
     <div className="p-3 space-y-2.5">
@@ -89,6 +96,13 @@ function WorkbenchAssetsSection({
               dataDiffs={dataDiffs}
               onOpen={onOpenDataDiff}
               onDelete={onDeleteDataDiff}
+            />
+          )}
+          {onOpenContract && onDeleteContract && (
+            <ContractsSection
+              contracts={contracts}
+              onOpen={onOpenContract}
+              onDelete={onDeleteContract}
             />
           )}
         </div>

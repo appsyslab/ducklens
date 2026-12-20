@@ -10,6 +10,7 @@ import {
   LayoutDashboard,
   LineChart,
   Loader2,
+  ShieldCheck,
   Table2,
 } from 'lucide-react';
 import { Suspense, lazy, memo, useCallback } from 'react';
@@ -29,6 +30,8 @@ import type {
   Workspace,
   WorkspaceTableInfo,
 } from '../../types';
+import ContractsView from '../contracts/ContractsView';
+import type { ContractsController } from '../contracts/useContracts';
 import DataDiffView from '../diff/DataDiffView';
 import type { DataDiffController } from '../diff/useDataDiff';
 import { useSqlContext } from '../sql/SqlContext';
@@ -132,7 +135,9 @@ export interface ResultsPaneProps {
   onNotebookSaved: (nb: Notebook, isNew: boolean) => void;
   onNewNotebook: () => void;
   onRerunSummary: () => void;
+  onGenerateContract?: () => void;
   diff?: DataDiffController;
+  contracts?: ContractsController;
   diffTargets?: {
     sources: DataSource[];
     workspaceTables: WorkspaceTableInfo[];
@@ -156,7 +161,9 @@ function ResultsPane({
   onNotebookSaved,
   onNewNotebook,
   onRerunSummary,
+  onGenerateContract,
   diff,
+  contracts,
   diffTargets,
 }: ResultsPaneProps) {
   const {
@@ -315,6 +322,25 @@ function ResultsPane({
               Diff
             </button>
           )}
+          {contracts && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('contracts')}
+              className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-semibold transition cursor-pointer ${
+                activeTab === 'contracts'
+                  ? 'border-cyan-400 text-slate-900 dark:text-white'
+                  : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
+            >
+              <ShieldCheck className="h-3.5 w-3.5 text-cyan-500 dark:text-cyan-400" />
+              Contracts
+              {contracts.contracts.length > 0 && (
+                <span className="rounded-md bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] text-cyan-700 dark:text-cyan-300">
+                  {contracts.contracts.length}
+                </span>
+              )}
+            </button>
+          )}
         </div>
 
         {activeTab === 'results' && queryResult && (
@@ -392,6 +418,8 @@ function ResultsPane({
             samplePercent={samplePercent}
             onSamplePercentChange={setSamplePercent}
             onRerun={onRerunSummary}
+            onGenerateContract={onGenerateContract}
+            generatingContract={contracts?.generating}
           />
         )}
 
@@ -446,6 +474,10 @@ function ResultsPane({
             ucConnections={diffTargets.ucConnections}
             ucTables={diffTargets.ucTables}
           />
+        )}
+
+        {activeTab === 'contracts' && contracts && (
+          <ContractsView contracts={contracts} />
         )}
       </div>
     </section>

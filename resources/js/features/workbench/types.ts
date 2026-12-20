@@ -8,7 +8,8 @@ export type OutputTab =
   | 'visualizations'
   | 'notebooks'
   | 'dashboard'
-  | 'diff';
+  | 'diff'
+  | 'contracts';
 
 export const ROW_LIMIT_PRESETS = [1000, 10000, 50000, 100000] as const;
 

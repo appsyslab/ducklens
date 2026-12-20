@@ -71,6 +71,33 @@ export interface DataDiff {
   updated_at: string;
 }
 
+export interface Contract {
+  id: number;
+  user_id: number;
+  workspace_id: number;
+  name: string;
+  target_json: string;
+  yaml_spec: string;
+  last_status: '' | 'passed' | 'failed' | 'warn';
+  last_run_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ContractRun {
+  id: number;
+  contract_id: number;
+  workspace_id: number;
+  user_id: number;
+  status: 'passed' | 'failed' | 'warn';
+  row_count: number;
+  error_count: number;
+  warn_count: number;
+  result_json: string;
+  duration_ms: number;
+  created_at: string;
+}
+
 export interface DataSource {
   id: number;
   user_id: number;
@@ -297,6 +324,67 @@ export interface DiffResult {
   source_warnings?: SourceWarning[];
 }
 
+export interface ContractDataset {
+  target: DiffTarget;
+}
+
+export interface ContractRowCountRule {
+  min?: number | null;
+  max?: number | null;
+}
+
+export interface ContractColumnRule {
+  name: string;
+  logicalType?: string;
+  required?: boolean;
+  unique?: boolean;
+  nullPctMax?: number | null;
+  min?: string;
+  max?: string;
+  allowedValues?: string[];
+}
+
+export interface ContractQualityRule {
+  name: string;
+  sql: string;
+  severity?: 'error' | 'warn';
+}
+
+export interface ContractSpec {
+  apiVersion: string;
+  kind: string;
+  id?: string;
+  name: string;
+  version: string;
+  dataset: ContractDataset;
+  rowCount?: ContractRowCountRule | null;
+  schema?: ContractColumnRule[];
+  quality?: ContractQualityRule[];
+}
+
+export interface ContractCheckResult {
+  name: string;
+  column?: string;
+  check_type: string;
+  severity: 'error' | 'warn';
+  passed: boolean;
+  actual?: string;
+  expected?: string;
+  message?: string;
+}
+
+export interface ContractRunResult {
+  passed: boolean;
+  error_count: number;
+  warn_count: number;
+  row_count: number;
+  schema_changes: DiffSchemaChange[];
+  checks: ContractCheckResult[];
+  drift_summary: string;
+  duration_ms: number;
+  source_warnings?: SourceWarning[];
+}
+
 export interface StorageStats {
   mode: 'local' | 'memory' | (string & {});
   workspace_id: number;
@@ -383,6 +471,7 @@ export interface WorkbenchPageProps {
   visualizations: Visualization[];
   notebooks: Notebook[];
   dataDiffs: DataDiff[];
+  contracts: Contract[];
   history: QueryHistoryItem[];
   demoPath: string;
   storageStats: StorageStats;

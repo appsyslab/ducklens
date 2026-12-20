@@ -6,6 +6,7 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
+	"github.com/appsyslab/ducklens/handlers/ai"
 	"github.com/appsyslab/ducklens/handlers/contracts"
 	"github.com/appsyslab/ducklens/handlers/dashboards"
 	"github.com/appsyslab/ducklens/handlers/datadiffs"
@@ -92,6 +93,8 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Post("/workspaces/{workspace}/diffs", datadiffs.Store).Name("datadiffs.store")
 		route.Delete("/diffs/{diff}", datadiffs.Destroy).Name("datadiffs.destroy")
 		route.Post("/workspaces/{workspace}/contracts/generate", contracts.Generate).Name("contracts.generate")
+		route.Post("/workspaces/{workspace}/ai/chat", ai.Chat).Name("ai.chat")
+		route.Post("/workspaces/{workspace}/ai/fix-sql", ai.FixSQL).Name("ai.fixsql")
 		route.Post("/workspaces/{workspace}/contracts", contracts.Store).Name("contracts.store")
 		route.Put("/contracts/{contract}", contracts.Update).Name("contracts.update")
 		route.Delete("/contracts/{contract}", contracts.Destroy).Name("contracts.destroy")

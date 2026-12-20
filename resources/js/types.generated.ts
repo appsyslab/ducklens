@@ -385,6 +385,66 @@ export interface ContractRunResult {
   source_warnings?: SourceWarning[];
 }
 
+export interface AIToolCallRecord {
+  id: string;
+  name: string;
+  arguments: string;
+  result_json?: string;
+  error?: string;
+}
+
+export interface AIChartSpec {
+  title: string;
+  chart_type: 'bar' | 'stacked_bar' | 'line' | 'multi_line' | 'area' | 'scatter' | 'kpi';
+  x_column?: string;
+  y_column?: string;
+  data_json: string;
+  sql?: string;
+}
+
+export interface AISourceDescription {
+  name: string;
+  kind: string;
+  format?: string;
+  columns?: ColumnInfo[];
+}
+
+export interface AIConfig {
+  provider: 'ollama' | 'llamacpp' | 'byok';
+  base_url?: string;
+  model?: string;
+  api_key?: string;
+  allow_row_data?: boolean;
+}
+
+export interface AIChatMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface AIChatRequest {
+  config: AIConfig;
+  messages: AIChatMessage[];
+  active_sql?: string;
+  last_error?: string;
+}
+
+export interface AIFixSQLRequest {
+  config: AIConfig;
+  sql: string;
+  error_message: string;
+}
+
+export interface AIChatResponse {
+  reply: string;
+  tool_calls?: AIToolCallRecord[];
+  suggested_sql?: string;
+  chart?: AIChartSpec | null;
+  explanation?: string;
+  provider: string;
+  model: string;
+}
+
 export interface StorageStats {
   mode: 'local' | 'memory' | (string & {});
   workspace_id: number;

@@ -104,6 +104,7 @@ type sessionPool struct {
 	lru             *list.List // front = most recently used, back = least recently used
 	wsInvalidations map[int64]uint64
 	wsMaintenance   map[int64]int
+	wsOpening       map[int64]chan struct{}
 	closed          bool
 
 	hits      int64
@@ -128,6 +129,7 @@ func newSessionPool(idleTTL time.Duration, maxSessions int) *sessionPool {
 		lru:             list.New(),
 		wsInvalidations: make(map[int64]uint64),
 		wsMaintenance:   make(map[int64]int),
+		wsOpening:       make(map[int64]chan struct{}),
 		stopCh:          make(chan struct{}),
 	}
 
@@ -299,6 +301,8 @@ func (p *sessionPool) acquire(ctx context.Context, e *Engine, sc SessionContext,
 		var (
 			existing    *pooledSession
 			staleToKill []*pooledSession
+			waitCh      chan struct{}
+			openCh      chan struct{}
 			canPool     bool
 			gen         uint64
 		)
@@ -309,7 +313,9 @@ func (p *sessionPool) acquire(ctx context.Context, e *Engine, sc SessionContext,
 		} else {
 			canPool = true
 			gen = p.wsInvalidations[sc.WorkspaceID]
-			if cur, ok := p.entries[key]; ok {
+			if ch, busy := p.wsOpening[sc.WorkspaceID]; busy {
+				waitCh = ch
+			} else if cur, ok := p.entries[key]; ok {
 				if !cur.lastUsed.IsZero() && now.Sub(cur.lastUsed) >= p.idleTTL {
 					p.removeLocked(key, cur)
 					p.evictions++
@@ -323,7 +329,7 @@ func (p *sessionPool) acquire(ctx context.Context, e *Engine, sc SessionContext,
 				}
 			}
 
-			if existing == nil {
+			if waitCh == nil && existing == nil {
 				for k, other := range p.entries {
 					if k.workspaceID == sc.WorkspaceID {
 						p.removeLocked(k, other)
@@ -331,9 +337,20 @@ func (p *sessionPool) acquire(ctx context.Context, e *Engine, sc SessionContext,
 						staleToKill = append(staleToKill, other)
 					}
 				}
+				openCh = make(chan struct{})
+				p.wsOpening[sc.WorkspaceID] = openCh
 			}
 		}
 		p.mu.Unlock()
+
+		if waitCh != nil {
+			select {
+			case <-waitCh:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
 
 		for _, s := range staleToKill {
 			s.close()
@@ -377,59 +394,43 @@ func (p *sessionPool) acquire(ctx context.Context, e *Engine, sc SessionContext,
 			return p.newLease(ctx, existing), nil
 		}
 
+		// Serialize cold opens per workspace via wsOpening so we never hold
+		// pooledSession.mu while waiting on LocalStorageBackend.wsLocks, and
+		// never race against another goroutine holding an idle session for the
+		// same workspaceID.
+		db, conn, warnings, rel, err := e.buildRawSession(ctx, sc, opts)
+		if err != nil {
+			p.mu.Lock()
+			delete(p.wsOpening, sc.WorkspaceID)
+			close(openCh)
+			p.mu.Unlock()
+			return nil, err
+		}
+
 		entry := &pooledSession{
 			key:         key,
 			fingerprint: fingerprint,
 			gen:         gen,
+			db:          db,
+			conn:        conn,
+			warnings:    warnings,
+			release:     rel,
 		}
 		entry.mu.Lock()
 
-		var replaced []*pooledSession
 		p.mu.Lock()
+		delete(p.wsOpening, sc.WorkspaceID)
+		close(openCh)
 		if p.closed || p.wsMaintenance[sc.WorkspaceID] > 0 || p.wsInvalidations[sc.WorkspaceID] != gen {
 			p.mu.Unlock()
+			entry.closeLocked()
 			entry.mu.Unlock()
 			return e.openEphemeralSession(ctx, sc, opts)
-		}
-		if _, ok := p.entries[key]; ok {
-			p.mu.Unlock()
-			entry.mu.Unlock()
-			continue
-		}
-		for k, other := range p.entries {
-			if k.workspaceID == sc.WorkspaceID {
-				p.removeLocked(k, other)
-				p.evictions++
-				replaced = append(replaced, other)
-			}
-		}
-		if len(replaced) > 0 {
-			p.mu.Unlock()
-			entry.mu.Unlock()
-			for _, other := range replaced {
-				other.close()
-			}
-			continue
 		}
 		p.entries[key] = entry
 		p.touchLocked(entry, time.Now())
 		p.misses++
 		p.mu.Unlock()
-
-		db, conn, warnings, rel, err := e.buildRawSession(ctx, sc, opts)
-		if err != nil {
-			p.mu.Lock()
-			p.removeLocked(key, entry)
-			p.mu.Unlock()
-			entry.closed = true
-			entry.mu.Unlock()
-			return nil, err
-		}
-
-		entry.db = db
-		entry.conn = conn
-		entry.warnings = warnings
-		entry.release = rel
 
 		return p.newLease(ctx, entry), nil
 	}

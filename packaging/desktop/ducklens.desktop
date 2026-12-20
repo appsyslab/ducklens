@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=DuckLens
+GenericName=DuckDB SQL Workbench
+Comment=Local-first visual SQL workbench and data explorer for DuckDB
+Exec=/usr/bin/ducklens open %U
+Terminal=false
+Categories=Development;Database;Science;
+MimeType=application/vnd.apache.parquet;text/csv;application/json;application/x-ndjson;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/x-duckdb;application/vnd.sqlite3;
+StartupNotify=true
+Keywords=duckdb;sql;parquet;csv;json;analytics;data;

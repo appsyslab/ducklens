@@ -15,6 +15,7 @@ import SqlWorkspacePane from '../features/sql/SqlWorkspacePane';
 import { useSqlWorkbench } from '../features/sql/useSqlWorkbench';
 import StorageWidget from '../features/storage/StorageWidget';
 import { useWorkspaceStorage } from '../features/storage/useWorkspaceStorage';
+import TerminalDrawer from '../features/terminal/TerminalDrawer';
 import WorkbenchAssetsSection from '../features/workbench/WorkbenchAssetsSection';
 import WorkbenchHeader from '../features/workbench/WorkbenchHeader';
 import WorkbenchModals from '../features/workbench/WorkbenchModals';
@@ -385,6 +386,7 @@ export default function Workbench({
           onWorkspaceCreated={handleWorkspaceCreated}
           onWorkspaceDeleted={handleWorkspaceDeleted}
         />
+        <TerminalDrawer workspaceId={activeWorkspace.id} sources={sourcesState.sources} workspaceTables={sourcesState.workspaceTables} onRefreshTables={sourcesState.refreshWorkspaceTables} onQuerySucceeded={storage.refreshStorageStats} />
       </SqlProvider>
     </ResultsProvider>
   );

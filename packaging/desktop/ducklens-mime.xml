@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/vnd.apache.parquet">
+    <comment>Apache Parquet file</comment>
+    <glob pattern="*.parquet"/>
+  </mime-type>
+  <mime-type type="text/csv">
+    <comment>CSV file</comment>
+    <glob pattern="*.csv"/>
+  </mime-type>
+  <mime-type type="application/json">
+    <comment>JSON file</comment>
+    <glob pattern="*.json"/>
+  </mime-type>
+  <mime-type type="application/x-ndjson">
+    <comment>Newline-delimited JSON file</comment>
+    <glob pattern="*.ndjson"/>
+  </mime-type>
+  <mime-type type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+    <comment>Microsoft Excel workbook</comment>
+    <glob pattern="*.xlsx"/>
+  </mime-type>
+  <mime-type type="application/x-duckdb">
+    <comment>DuckDB database</comment>
+    <glob pattern="*.duckdb"/>
+  </mime-type>
+  <mime-type type="application/vnd.sqlite3">
+    <comment>SQLite database</comment>
+    <glob pattern="*.sqlite"/>
+  </mime-type>
+</mime-info>

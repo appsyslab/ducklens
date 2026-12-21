@@ -272,7 +272,12 @@ func messageText(content any) string {
 	return ""
 }
 
-var defaultHTTPClient = &http.Client{Timeout: aiRequestTimeout}
+var defaultHTTPClient = &http.Client{
+	Timeout: aiRequestTimeout,
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		return fmt.Errorf("AI provider redirects are not allowed")
+	},
+}
 
 func callOpenAICompat(ctx context.Context, client *http.Client, p resolvedProvider, reqBody openAIRequest) (*openAIResponse, error) {
 	if client == nil {

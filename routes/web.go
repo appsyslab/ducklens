@@ -6,12 +6,14 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
+	"github.com/appsyslab/ducklens/handlers/ai"
 	"github.com/appsyslab/ducklens/handlers/contracts"
 	"github.com/appsyslab/ducklens/handlers/dashboards"
 	"github.com/appsyslab/ducklens/handlers/datadiffs"
 	"github.com/appsyslab/ducklens/handlers/datasources"
 	"github.com/appsyslab/ducklens/handlers/dbtables"
 	"github.com/appsyslab/ducklens/handlers/filedialogs"
+	"github.com/appsyslab/ducklens/handlers/fileuploads"
 	"github.com/appsyslab/ducklens/handlers/kernelrestarts"
 	"github.com/appsyslab/ducklens/handlers/notebookcells"
 	"github.com/appsyslab/ducklens/handlers/notebookexports"
@@ -63,6 +65,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Post("/logout", sessions.Destroy).Name("logout")
 
 		route.Post("/sources", datasources.Store).Name("sources.store")
+		route.Post("/sources/upload", fileuploads.Store).Limits(web.Limits{Uploads: 256 << 20}).Name("sources.upload")
 		route.Post("/sources/upload-zip", zipuploads.Store).Limits(web.Limits{Uploads: 128 << 20}).Name("sources.uploadzip")
 		route.Patch("/sources/{source}", datasources.Update).Name("sources.update")
 		route.Delete("/sources/{source}", datasources.Destroy).Name("sources.destroy")
@@ -90,6 +93,8 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Post("/workspaces/{workspace}/diffs", datadiffs.Store).Name("datadiffs.store")
 		route.Delete("/diffs/{diff}", datadiffs.Destroy).Name("datadiffs.destroy")
 		route.Post("/workspaces/{workspace}/contracts/generate", contracts.Generate).Name("contracts.generate")
+		route.Post("/workspaces/{workspace}/ai/chat", ai.Chat).Name("ai.chat")
+		route.Post("/workspaces/{workspace}/ai/fix-sql", ai.FixSQL).Name("ai.fixsql")
 		route.Post("/workspaces/{workspace}/contracts", contracts.Store).Name("contracts.store")
 		route.Put("/contracts/{contract}", contracts.Update).Name("contracts.update")
 		route.Delete("/contracts/{contract}", contracts.Destroy).Name("contracts.destroy")

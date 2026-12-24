@@ -2,7 +2,7 @@
 
 **Repository:** `github.com/appsyslab/ducklens` (MIT License)  
 **Releases:** [GitHub Releases](https://github.com/appsyslab/ducklens/releases)  
-**Last Updated:** 2026-12-15
+**Last Updated:** 2026-12-20
 
 ---
 
@@ -99,10 +99,10 @@ Because releases cut automatically on merge, this roadmap is organized by **feat
   - Tool-calling agent loop (`describe_sources`, `summarize_source`, `run_sql`, `create_chart` via built-in `ChartRenderer`) plus one-click inline **"Fix with AI"** on SQL errors.
 - [x] **Cross-Source Data Diff:**
   - Compare any two sources (local, S3, Unity Catalog, workspace table, or SQL) with schema/row/column diffs, sampling, and virtualized changed-row drill-down.
-- [ ] **ODCS Data Contracts & Drift Detection:**
+- [x] **ODCS Data Contracts & Drift Detection:**
   - Generate ODCS-compatible YAML contracts from `SUMMARIZE` profiles with re-runnable checks, violating row samples, and schema-drift detection.
-- [ ] **Git-Native Workspace Bundles & Headless CLI:**
+- [x] **Git-Native Workspace Bundles & Headless CLI:**
   - Plain-file workspace layout (`ducklens.yaml`, `sources.yaml`, `queries/*.sql`, `notebooks/*.ipynb`, `charts/*.yaml`, `contracts/*.yaml`, `diffs/*.yaml`) with headless `open`, `run`, `check`, and `diff` CLI commands.
-- [ ] **Stable v1 Go Module Contract & Community Connectors:**
+- [x] **Stable v1 Go Module Contract & Community Connectors:**
   - Stable v1 Go module API contract for `duckengine`, `services`, and `bootstrap` extension hooks.
   - Plugin guide & example repo for community storage/catalog adapters (PostgreSQL, MySQL, BigQuery, MotherDuck).

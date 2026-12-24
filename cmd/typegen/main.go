@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/appsyslab/ducklens/duckengine"
+	"github.com/appsyslab/ducklens/handlers/ai"
 	"github.com/appsyslab/ducklens/handlers/observability"
 	"github.com/appsyslab/ducklens/handlers/workbench"
 	"github.com/appsyslab/ducklens/models"
@@ -62,6 +63,14 @@ var registry = []namedType{
 	{"ContractSpec", reflect.TypeOf(duckengine.ContractSpec{})},
 	{"ContractCheckResult", reflect.TypeOf(duckengine.ContractCheckResult{})},
 	{"ContractRunResult", reflect.TypeOf(duckengine.ContractRunResult{})},
+	{"AIToolCallRecord", reflect.TypeOf(duckengine.AIToolCallRecord{})},
+	{"AIChartSpec", reflect.TypeOf(duckengine.AIChartSpec{})},
+	{"AISourceDescription", reflect.TypeOf(duckengine.AISourceDescription{})},
+	{"AIConfig", reflect.TypeOf(ai.AIConfig{})},
+	{"AIChatMessage", reflect.TypeOf(ai.AIChatMessage{})},
+	{"AIChatRequest", reflect.TypeOf(ai.AIChatRequest{})},
+	{"AIFixSQLRequest", reflect.TypeOf(ai.AIFixSQLRequest{})},
+	{"AIChatResponse", reflect.TypeOf(ai.AIChatResponse{})},
 	{"StorageStats", reflect.TypeOf(duckengine.StorageStats{})},
 	{"OtelConfigSnapshot", reflect.TypeOf(telemetry.OtelConfigSnapshot{})},
 	{"TelemetryStats", reflect.TypeOf(telemetry.TelemetryStats{})},
@@ -91,6 +100,9 @@ var unionOverrides = map[string]string{
 	"ContractRun.status":             "'passed' | 'failed' | 'warn'",
 	"ContractCheckResult.severity":   "'error' | 'warn'",
 	"ContractQualityRule.severity":   "'error' | 'warn'",
+	"AIConfig.provider":              "'ollama' | 'llamacpp' | 'byok'",
+	"AIChatMessage.role":             "'user' | 'assistant'",
+	"AIChartSpec.chart_type":         "'bar' | 'stacked_bar' | 'line' | 'multi_line' | 'area' | 'scatter' | 'kpi'",
 }
 
 func main() {

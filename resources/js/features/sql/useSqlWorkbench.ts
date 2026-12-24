@@ -7,6 +7,12 @@ import {
 import { apiFetch, getXsrfToken } from '../../lib/csrf';
 import { formatDuckSQL } from '../../lib/formatSql';
 import { isDdlStatement, parseStoredParams, syncParamsWithSql } from '../../lib/sqlParams';
+import {
+  INSTANT_RUN_DEBOUNCE_MS,
+  INSTANT_RUN_MAX_PREVIEW_ROWS,
+  clampQueryForInstantRun,
+  isSafeInstantRunQuery,
+} from './instantRun';
 import type {
   QueryHistoryItem,
   QueryParam,
@@ -63,6 +69,7 @@ export function useSqlWorkbench({
   const [selectedSQL, setSelectedSQL] = useState('');
   const [activeQueryID, setActiveQueryID] = useState<string | null>(null);
   const [profileEnabled, setProfileEnabled] = useState(false);
+  const [instantRunEnabled, setInstantRunEnabled] = useState(false);
   const [maxRows, setMaxRows] = useState<number>(1000);
   const [runningSQL, setRunningSQL] = useState(false);
 
@@ -100,6 +107,9 @@ export function useSqlWorkbench({
   profileEnabledRef.current = profileEnabled;
   const maxRowsRef = useRef(maxRows);
   maxRowsRef.current = maxRows;
+  const runningSQLRef = useRef(runningSQL);
+  runningSQLRef.current = runningSQL;
+  const lastInstantRunSqlRef = useRef<string>('');
   const activeQueryIDRef = useRef(activeQueryID);
   activeQueryIDRef.current = activeQueryID;
   const saveQueryNameRef = useRef(saveQueryName);
@@ -383,6 +393,25 @@ export function useSqlWorkbench({
     [],
   );
 
+  // Optional debounced Instant Run for safe single read-only SELECT/WITH queries.
+  useEffect(() => {
+    if (!instantRunEnabled) {
+      lastInstantRunSqlRef.current = '';
+      return;
+    }
+    const raw = sql.trim();
+    if (!raw || !isSafeInstantRunQuery(raw)) return;
+    const clamped = clampQueryForInstantRun(raw, Math.min(maxRows, INSTANT_RUN_MAX_PREVIEW_ROWS));
+    if (!clamped || clamped === lastInstantRunSqlRef.current) return;
+
+    const timer = window.setTimeout(() => {
+      if (runningSQLRef.current) return;
+      lastInstantRunSqlRef.current = clamped;
+      void runSQL(clamped);
+    }, INSTANT_RUN_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [instantRunEnabled, sql, maxRows, runSQL]);
+
   return useMemo(
     () => ({
       sqlTabs,
@@ -394,6 +423,8 @@ export function useSqlWorkbench({
       setSelectedSQL,
       profileEnabled,
       setProfileEnabled,
+      instantRunEnabled,
+      setInstantRunEnabled,
       maxRows,
       setMaxRows,
       runningSQL,
@@ -428,6 +459,7 @@ export function useSqlWorkbench({
       activeParams,
       selectedSQL,
       profileEnabled,
+      instantRunEnabled,
       maxRows,
       runningSQL,
       activeQueryID,

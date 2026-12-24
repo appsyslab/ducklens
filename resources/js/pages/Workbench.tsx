@@ -1,8 +1,12 @@
 import { Head, router, usePage } from '@inertiajs/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import AiAnalystDrawer from '../features/ai/AiAnalystDrawer';
+import { useAiAnalyst } from '../features/ai/useAiAnalyst';
 import { activeTargetToDiffTarget, useContracts } from '../features/contracts/useContracts';
 import { useDashboards } from '../features/dashboards/useDashboards';
 import { useDataDiff } from '../features/diff/useDataDiff';
+import FileDropOverlay from '../features/filedrop/FileDropOverlay';
+import { useGlobalFileDrop } from '../features/filedrop/useGlobalFileDrop';
 import { useNotebooks } from '../features/notebooks/useNotebooks';
 import { ResultsProvider } from '../features/results/ResultsContext';
 import ResultsPane from '../features/results/ResultsPane';
@@ -15,6 +19,7 @@ import SqlWorkspacePane from '../features/sql/SqlWorkspacePane';
 import { useSqlWorkbench } from '../features/sql/useSqlWorkbench';
 import StorageWidget from '../features/storage/StorageWidget';
 import { useWorkspaceStorage } from '../features/storage/useWorkspaceStorage';
+import TerminalDrawer from '../features/terminal/TerminalDrawer';
 import WorkbenchAssetsSection from '../features/workbench/WorkbenchAssetsSection';
 import WorkbenchHeader from '../features/workbench/WorkbenchHeader';
 import WorkbenchModals from '../features/workbench/WorkbenchModals';
@@ -57,6 +62,7 @@ export default function Workbench({
   const [showS3Modal, setShowS3Modal] = useState(false);
   const [showUCModal, setShowUCModal] = useState(false);
   const [showWorkspacesModal, setShowWorkspacesModal] = useState(false);
+  const [showAiDrawer, setShowAiDrawer] = useState(false);
 
   const initialWorkspacesRef = useRef(initialWorkspaces);
   initialWorkspacesRef.current = initialWorkspaces;
@@ -185,32 +191,15 @@ export default function Workbench({
   const closeS3Modal = useCallback(() => setShowS3Modal(false), []);
   const openAddSourceModal = useCallback(() => setShowAddSource(true), []);
   const closeAddSourceModal = useCallback(() => setShowAddSource(false), []);
-
-  const switchWorkspace = useCallback((ws: Workspace) => {
-    setShowWorkspacesModal(false);
-    router.get('/workbench', { workspace: ws.id }, { preserveScroll: true });
-  }, []);
-
-  const handleWorkspaceCreated = useCallback(
-    (ws: Workspace) => {
-      setWorkspaces((prev) => [...prev, ws]);
-      switchWorkspace(ws);
-    },
-    [switchWorkspace],
-  );
-
-  const handleWorkspaceDeleted = useCallback(
-    (id: number) => {
-      setWorkspaces((prev) => {
-        const remaining = prev.filter((w) => w.id !== id);
-        if (activeWorkspace.id === id && remaining[0]) {
-          switchWorkspace(remaining[0]);
-        }
-        return remaining;
-      });
-    },
-    [activeWorkspace.id, switchWorkspace],
-  );
+  const switchWorkspace = useCallback((ws: Workspace) => { setShowWorkspacesModal(false); router.get('/workbench', { workspace: ws.id }, { preserveScroll: true }); }, []);
+  const handleWorkspaceCreated = useCallback((ws: Workspace) => { setWorkspaces((prev) => [...prev, ws]); switchWorkspace(ws); }, [switchWorkspace]);
+  const handleWorkspaceDeleted = useCallback((id: number) => {
+    setWorkspaces((prev) => {
+      const remaining = prev.filter((w) => w.id !== id);
+      if (activeWorkspace.id === id && remaining[0]) switchWorkspace(remaining[0]);
+      return remaining;
+    });
+  }, [activeWorkspace.id, switchWorkspace]);
 
   const openNotebook = useCallback((nb: Notebook | null) => { notebooksState.setActiveNotebook(nb); resultsState.setActiveTab('notebooks'); }, [notebooksState.setActiveNotebook, resultsState.setActiveTab]);
   const handleNewNotebook = useCallback(() => notebooksState.setActiveNotebook(null), [notebooksState.setActiveNotebook]);
@@ -231,7 +220,12 @@ export default function Workbench({
     resultsState.setTabResult(sqlState.activeSqlTabId, null);
     resultsState.setActiveTab('visualizations');
   }, [dashboardsState.setActiveSavedViz, sqlState.setSql, sqlState.setActiveParams, sqlState.activeSqlTabId, resultsState.setTabResult, resultsState.setActiveTab]);
+  const handleRunDropPreview = useCallback((sql: string) => { sqlState.setSql(sql); void sqlState.runSQL(sql); }, [sqlState.setSql, sqlState.runSQL]);
+  const handleAttachedDBCreated = useCallback((src: DataSource) => { void sourcesState.toggleAttachedDB(src); }, [sourcesState.toggleAttachedDB]);
+  const fileDrop = useGlobalFileDrop({ workspaceId: activeWorkspace.id, existingSources: sourcesState.sources, onSourcesCreated: sourcesState.appendSources, onRunPreview: handleRunDropPreview, onSummarizeSource: resultsState.summarizeSource, onAttachedDBCreated: handleAttachedDBCreated, onError: resultsState.setErrorMsg });
   const handleRerunSummary = useCallback(() => resultsState.rerunSummary(sqlState.getSqlAndParams), [resultsState.rerunSummary, sqlState.getSqlAndParams]);
+  const aiState = useAiAnalyst({ workspaceId: activeWorkspace.id, getActiveSql: () => sqlState.sql, getLastError: () => resultsState.errorMsg });
+  const handleFixWithAI = useCallback(() => { if (!resultsState.errorMsg) return; setShowAiDrawer(true); void aiState.fixSQL(sqlState.sql, resultsState.errorMsg); }, [aiState.fixSQL, resultsState.errorMsg, sqlState.sql]);
   const showSqlConsole = !['notebooks', 'dashboard', 'diff', 'contracts'].includes(resultsState.activeTab);
 
   return (
@@ -249,6 +243,7 @@ export default function Workbench({
             onOpenWorkspaces={openWorkspacesModal}
             onOpenUC={openUCModal}
             onOpenS3={openS3Modal}
+            onOpenAI={() => setShowAiDrawer(true)}
             onToggleTheme={toggleTheme}
             onLogout={handleLogout}
           />
@@ -334,8 +329,9 @@ export default function Workbench({
                 onSummarizeSql={resultsState.summarizeCurrentSQL}
               />
               {resultsState.errorMsg && (
-                <div className="shrink-0 rounded-xl border border-rose-500/40 bg-rose-500/15 backdrop-blur-md px-4 py-2.5 font-mono text-xs text-rose-700 dark:text-rose-200 shadow-lg">
-                  {resultsState.errorMsg}
+                <div className="shrink-0 flex items-center justify-between gap-3 rounded-xl border border-rose-500/40 bg-rose-500/15 backdrop-blur-md px-4 py-2.5 font-mono text-xs text-rose-700 dark:text-rose-200 shadow-lg">
+                  <span className="min-w-0 truncate">{resultsState.errorMsg}</span>
+                  <button type="button" onClick={handleFixWithAI} className="shrink-0 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 font-sans text-[11px] font-medium text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/25 cursor-pointer">Fix with AI</button>
                 </div>
               )}
               <ResultsPane
@@ -362,6 +358,7 @@ export default function Workbench({
           </div>
         </div>
 
+        <FileDropOverlay isDragging={fileDrop.isDragging} uploading={fileDrop.uploading} statusMessage={fileDrop.statusMessage} autoSummarize={fileDrop.autoSummarize} onAutoSummarizeChange={fileDrop.setAutoSummarize} />
         <WorkbenchModals
           activeWorkspace={activeWorkspace}
           workspaces={workspaces}
@@ -385,6 +382,8 @@ export default function Workbench({
           onWorkspaceCreated={handleWorkspaceCreated}
           onWorkspaceDeleted={handleWorkspaceDeleted}
         />
+        <TerminalDrawer workspaceId={activeWorkspace.id} sources={sourcesState.sources} workspaceTables={sourcesState.workspaceTables} onRefreshTables={sourcesState.refreshWorkspaceTables} onQuerySucceeded={storage.refreshStorageStats} />
+        <AiAnalystDrawer open={showAiDrawer} controller={aiState} onClose={() => setShowAiDrawer(false)} onApplySql={sqlState.setSql} onRunSql={(q) => void sqlState.runSQL(q)} />
       </SqlProvider>
     </ResultsProvider>
   );

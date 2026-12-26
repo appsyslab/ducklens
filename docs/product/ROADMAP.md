@@ -75,26 +75,26 @@ Because releases cut automatically on merge, this roadmap is organized by **feat
 
 ---
 
-## Track 4: Distribution, Instant UX & Desktop App (In Progress)
+## Track 4: Distribution, Instant UX & Desktop App (Shipped)
 *Focus: Single-binary distribution, container images, and zero-terminal onboarding.*
 
 - [x] **Automated Cross-Platform Release CI:**
   - Standalone native CGO binaries with embedded Vite assets for macOS (`arm64`/`amd64`), Linux (`amd64`/`arm64`), and Windows (`amd64`) with SHA-256 `checksums.txt`.
   - Multi-arch Docker images (`linux/amd64`, `linux/arm64`) published to `ghcr.io/appsyslab/ducklens`.
   - Homebrew formula (`brew install appsyslab/tap/ducklens`) rendered and published on release.
-- [ ] **Instant File Drop & Live Preview UX:**
+- [x] **Instant File Drop & Live Preview UX:**
   - Global Workbench drag-and-drop for `.parquet`, `.csv`, `.json`/`.ndjson`, `.xlsx`, `.duckdb`, and `.sqlite` files (auto-register source + run `LIMIT 1000` preview & `SUMMARIZE` in one step).
   - Optional "Instant Run" mode in the SQL editor for fast debounced execution on `LIMIT`-bounded exploratory queries.
-- [ ] **Native Desktop Installers & Embedded Terminal:**
+- [x] **Native Desktop Installers & Embedded Terminal:**
   - Single-click macOS (`.dmg` arm64/amd64), Linux (`.AppImage`/`.deb`), and Windows installers wrapping the standalone Go binary with auto-updates and OS file associations (`Open with DuckLens`).
   - Embedded DuckDB SQL / CLI terminal drawer inside the Workbench for power users.
 
 ---
 
-## Track 5: Local AI Analyst, Data Quality, Git Workflows & Ecosystem (In Progress)
+## Track 5: Local AI Analyst, Data Quality, Git Workflows & Ecosystem (Shipped)
 *Focus: Conversational local AI, data engineering workflows, version control, and community connectors.*
 
-- [ ] **Conversational Local/BYOK AI Data Analyst:**
+- [x] **Conversational Local/BYOK AI Data Analyst:**
   - Schema-aware conversational mode supporting local **`llama.cpp`** / **Ollama** models or user-supplied BYOK API keys (strictly opt-in; zero telemetry and zero row-data egress by default).
   - Tool-calling agent loop (`describe_sources`, `summarize_source`, `run_sql`, `create_chart` via built-in `ChartRenderer`) plus one-click inline **"Fix with AI"** on SQL errors.
 - [x] **Cross-Source Data Diff:**

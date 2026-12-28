@@ -298,7 +298,7 @@ func From(ctx context.Context) *Services {
 }
 
 // StorageEnvParser populates and validates backend-specific settings on cfg
-// from env during startup (allowing external modules like ducklens-cloud to
+// from env during startup (allowing external extension modules to
 // register fail-fast boot validation for custom storage modes).
 type StorageEnvParser func(env *config.Env, cfg *duckengine.StorageConfig)
 

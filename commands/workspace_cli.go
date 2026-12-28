@@ -334,11 +334,20 @@ func RunCheckCLI(args []string, stdout, stderr io.Writer) int {
 		}
 		return ExitError
 	}
-	if len(positional) != 1 {
-		fmt.Fprintln(stderr, "Usage: ducklens check <contract.yaml|contracts-dir> [--workspace <dir>] [--json] [--strict]")
+	var targetPath string
+	switch len(positional) {
+	case 0:
+		if strings.TrimSpace(workspace) == "" {
+			fmt.Fprintln(stderr, "Usage: ducklens check [contract.yaml|contracts-dir] [--workspace <dir>] [--json] [--strict]")
+			return ExitError
+		}
+		targetPath = filepath.Join(workspace, "contracts")
+	case 1:
+		targetPath = positional[0]
+	default:
+		fmt.Fprintln(stderr, "Usage: ducklens check [contract.yaml|contracts-dir] [--workspace <dir>] [--json] [--strict]")
 		return ExitError
 	}
-	targetPath := positional[0]
 
 	sc, err := loadSessionContext(workspace)
 	if err != nil {

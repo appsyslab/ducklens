@@ -39,7 +39,7 @@ var (
 )
 
 // RegisterSharedProps registers a hook whose returned Inertia props are merged
-// into every page response (used by extension packages such as ducklens-cloud
+// into every page response (used by external extension packages
 // to inject optional SaaS UI props like orgName, plan, billingUrl, and teamUrl).
 func RegisterSharedProps(fn func(r *web.Request) (inertia.Props, error)) {
 	if fn == nil {

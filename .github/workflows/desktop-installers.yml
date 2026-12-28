@@ -1,0 +1,312 @@
+name: Desktop Installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version string override (defaults to tag name without leading v, or 0.0.0-dev)"
+        required: false
+        type: string
+        default: ""
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-installers-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  meta:
+    name: Resolve Build Metadata
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      commit: ${{ steps.meta.outputs.commit }}
+      build_date: ${{ steps.meta.outputs.build_date }}
+      is_tag: ${{ steps.meta.outputs.is_tag }}
+      tag_name: ${{ steps.meta.outputs.tag_name }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute version and build metadata
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version || '' }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          set -euo pipefail
+
+          IS_TAG="false"
+          TAG_NAME=""
+          if [[ "${REF_TYPE}" == "tag" && "${REF_NAME}" == v* ]]; then
+            IS_TAG="true"
+            TAG_NAME="${REF_NAME}"
+          fi
+
+          if [[ -n "${INPUT_VERSION}" ]]; then
+            VERSION="${INPUT_VERSION#v}"
+          elif [[ "${IS_TAG}" == "true" ]]; then
+            VERSION="${REF_NAME#v}"
+          else
+            VERSION="0.0.0-dev"
+          fi
+
+          SHORT_COMMIT="$(git rev-parse --short=12 HEAD)"
+          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "commit=${SHORT_COMMIT}" >> "${GITHUB_OUTPUT}"
+          echo "build_date=${BUILD_DATE}" >> "${GITHUB_OUTPUT}"
+          echo "is_tag=${IS_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "tag_name=${TAG_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved desktop installer build: version=${VERSION}, commit=${SHORT_COMMIT}, is_tag=${IS_TAG}"
+
+  frontend:
+    name: Build Frontend Assets
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Build Vite frontend assets
+        run: |
+          npm ci
+          npm run types:check
+          npm run build
+
+      - name: Upload Vite build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-build
+          path: public/build
+          include-hidden-files: true
+          if-no-files-found: error
+
+  build-macos-dmg:
+    name: macOS Installer (.dmg)
+    needs: [meta, frontend]
+    runs-on: macos-latest
+    env:
+      CGO_ENABLED: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Download Vite build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-build
+          path: public/build
+
+      - name: Build standalone macOS binary
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          COMMIT: ${{ needs.meta.outputs.commit }}
+          BUILD_DATE: ${{ needs.meta.outputs.build_date }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          go build -trimpath \
+            -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${BUILD_DATE}" \
+            -o dist/ducklens .
+          ./dist/ducklens --version
+
+      - name: Build .dmg installer and SHA-256 checksum
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p installers
+          bash ./packaging/desktop/build-dmg.sh "${VERSION}" dist/ducklens installers
+          (cd installers && for f in *.dmg; do shasum -a 256 "$f" > "${f}.sha256"; done && cat *.sha256)
+
+      - name: Upload macOS .dmg artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-macos-dmg
+          path: installers/*
+          if-no-files-found: error
+
+  build-linux-deb:
+    name: Linux Installer (.deb)
+    needs: [meta, frontend]
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Download Vite build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-build
+          path: public/build
+
+      - name: Build standalone Linux binary
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          COMMIT: ${{ needs.meta.outputs.commit }}
+          BUILD_DATE: ${{ needs.meta.outputs.build_date }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          go build -trimpath \
+            -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${BUILD_DATE}" \
+            -o dist/ducklens .
+          ./dist/ducklens --version
+
+      - name: Build .deb installer and SHA-256 checksum
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p installers
+          bash ./packaging/desktop/build-deb.sh "${VERSION}" amd64 dist/ducklens installers
+          (cd installers && for f in *.deb; do sha256sum "$f" > "${f}.sha256"; done && cat *.sha256)
+
+      - name: Upload Linux .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-linux-deb
+          path: installers/*
+          if-no-files-found: error
+
+  build-windows-installer:
+    name: Windows Installer (Inno Setup .exe)
+    needs: [meta, frontend]
+    runs-on: windows-latest
+    env:
+      CGO_ENABLED: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Download Vite build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-build
+          path: public/build
+
+      - name: Build standalone Windows binary
+        shell: bash
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          COMMIT: ${{ needs.meta.outputs.commit }}
+          BUILD_DATE: ${{ needs.meta.outputs.build_date }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          go build -trimpath \
+            -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${BUILD_DATE}" \
+            -o dist/ducklens.exe .
+          ./dist/ducklens.exe --version
+
+      - name: Ensure Inno Setup (ISCC.exe) is installed
+        shell: pwsh
+        run: |
+          $iscc = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            choco install innosetup --yes --no-progress
+            $defaultDir = "C:\Program Files (x86)\Inno Setup 6"
+            if (Test-Path (Join-Path $defaultDir "ISCC.exe")) {
+              Add-Content -Path $env:GITHUB_PATH -Value $defaultDir
+            }
+          }
+
+      - name: Build Windows installer and SHA-256 checksum
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "installers" | Out-Null
+          $binaryPath = (Resolve-Path "dist\ducklens.exe").Path
+          $outputDir = (Resolve-Path "installers").Path
+          .\packaging\desktop\build-win-installer.ps1 `
+            -Version $env:VERSION `
+            -BinaryPath $binaryPath `
+            -OutputDir $outputDir
+          Get-ChildItem -Path $outputDir -Filter "*.exe" | ForEach-Object {
+            $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)" | Set-Content -Path "$($_.FullName).sha256" -Encoding ascii
+            Write-Host "$hash  $($_.Name)"
+          }
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-windows-exe
+          path: installers/*
+          if-no-files-found: error
+
+  publish-installers:
+    name: Attach Installers to GitHub Release
+    needs: [meta, build-macos-dmg, build-linux-deb, build-windows-installer]
+    if: needs.meta.outputs.is_tag == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download installer artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: installer-*
+          merge-multiple: true
+          path: release-installers
+
+      - name: Generate combined SHA-256 checksums
+        run: |
+          set -euo pipefail
+          (cd release-installers && sha256sum *.dmg *.deb *.exe > installers-checksums.txt)
+          cat release-installers/installers-checksums.txt
+
+      - name: Upload combined checksums artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-checksums
+          path: release-installers/installers-checksums.txt
+          if-no-files-found: error
+
+      - name: Upload installers to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ needs.meta.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "${TAG_NAME}" >/dev/null 2>&1; then
+            gh release create "${TAG_NAME}" --generate-notes
+          fi
+          gh release upload "${TAG_NAME}" \
+            release-installers/*.dmg \
+            release-installers/*.deb \
+            release-installers/*.exe \
+            release-installers/installers-checksums.txt \
+            --clobber

@@ -38,6 +38,9 @@ New to DuckLens? Follow the step-by-step guides in [docs/user-journeys/](docs/us
 3. [S3, Lakehouse (Delta/Iceberg), DB Attach & Unity Catalog](docs/user-journeys/03-s3-lakehouse-and-unity-catalog.md)
 4. [Python Notebooks & Live Dashboards](docs/user-journeys/04-notebooks-and-dashboards.md)
 5. [Operating DuckLens Safely (Security, Storage & Observability)](docs/user-journeys/05-admin-security-and-storage.md)
+6. [Instant File Drop, Instant Run & Embedded Terminal](docs/user-journeys/06-instant-file-drop-and-terminal.md)
+7. [Data Contracts, Git-Native Workspaces & Headless CLI](docs/user-journeys/07-data-contracts-and-git-cli.md)
+8. [Local AI Analyst & Fix with AI](docs/user-journeys/08-local-ai-analyst.md)
 
 ---
 

@@ -25,7 +25,7 @@ export interface NotebookCell {
 }
 
 // Optional SaaS/Cloud extension props injected via bootstrap.RegisterSharedProps
-// when DuckLens is composed inside ducklens-cloud.
+// when DuckLens is composed inside an external extension host.
 export interface CloudContext {
   org_name?: string;
   plan?: string;

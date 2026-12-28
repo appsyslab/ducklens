@@ -24,7 +24,7 @@ const (
 )
 
 // StorageConfig configures the pluggable DuckDB storage backend.
-// External packages (such as ducklens-cloud) can pass backend-specific settings via Extra.
+// External extension packages can pass backend-specific settings via Extra.
 type StorageConfig struct {
 	Mode           string
 	DataDir        string
@@ -99,7 +99,7 @@ var (
 )
 
 // RegisterStorageBackend registers a custom storage backend mode (for example,
-// "ducklake" in ducklens-cloud). Safe to call during startup/init.
+// registered via external extension packages). Safe to call during startup/init.
 func RegisterStorageBackend(mode string, factory StorageBackendFactory) {
 	key := strings.ToLower(strings.TrimSpace(mode))
 	if key == "" || factory == nil {

@@ -115,7 +115,7 @@ func Store(r *web.Request) *web.Response {
 	tableRoots := duckengine.DetectZipTableRoots(validNames)
 
 	// Pass 2: Extract detected Delta/Iceberg table subtrees preserving relative layout,
-	// then fall back to standalone .csv/.tsv/.csv.gz/.parquet files for remaining entries.
+	// then fall back to standalone .csv/.tsv/.csv.gz/.parquet/.json/.ndjson/.jsonl/.json.gz/.xlsx files for remaining entries.
 	created := make([]models.DataSource, 0)
 	consumed := make([]bool, len(validFiles))
 	var totalWritten int64
@@ -251,7 +251,7 @@ func Store(r *web.Request) *web.Response {
 	if len(created) == 0 {
 		_ = os.RemoveAll(baseDir)
 		return web.JSON(map[string]any{
-			"error": "No Delta Lake tables, Apache Iceberg tables, .csv, .tsv, or .parquet files were found inside the ZIP archive.",
+			"error": "No Delta Lake tables, Apache Iceberg tables, .csv, .tsv, .parquet, .json, .ndjson, .jsonl, .json.gz, or .xlsx files were found inside the ZIP archive.",
 		}).WithStatus(http.StatusUnprocessableEntity)
 	}
 
@@ -262,12 +262,16 @@ func Store(r *web.Request) *web.Response {
 }
 
 func detectSupportedFormat(name string) (string, bool) {
-	lower := strings.ToLower(name)
+	lower := strings.ToLower(strings.TrimSpace(name))
 	switch {
 	case strings.HasSuffix(lower, ".parquet"):
 		return "parquet", true
 	case strings.HasSuffix(lower, ".csv"), strings.HasSuffix(lower, ".tsv"), strings.HasSuffix(lower, ".csv.gz"):
 		return "csv", true
+	case strings.HasSuffix(lower, ".json"), strings.HasSuffix(lower, ".ndjson"), strings.HasSuffix(lower, ".jsonl"), strings.HasSuffix(lower, ".json.gz"):
+		return "json", true
+	case strings.HasSuffix(lower, ".xlsx"):
+		return "xlsx", true
 	default:
 		return "", false
 	}
@@ -354,8 +358,11 @@ func extractSingleFile(f *zip.File, destPath string, totalWritten *int64) error 
 func uniqueSourceAlias(r *web.Request, userID int64, rawName string) (string, error) {
 	base := filepath.Base(rawName)
 	stem := strings.TrimSuffix(base, filepath.Ext(base))
-	if strings.HasSuffix(strings.ToLower(stem), ".csv") {
-		stem = stem[:len(stem)-4]
+	lowerStem := strings.ToLower(stem)
+	if strings.HasSuffix(lowerStem, ".csv") || strings.HasSuffix(lowerStem, ".json") {
+		if dot := strings.LastIndex(stem, "."); dot > 0 {
+			stem = stem[:dot]
+		}
 	}
 
 	cleaned := strings.ToLower(strings.Trim(nonIdentRe.ReplaceAllString(stem, "_"), "_"))

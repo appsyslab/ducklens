@@ -37,7 +37,7 @@ sed "s/__VERSION__/${VERSION}/g" "${SCRIPT_DIR}/Info.plist.tmpl" > "${APP_DIR}/C
 
 ln -s /Applications "${STAGING_DIR}/Applications"
 
-ARCH="$(uname -m)"
+ARCH="${DMG_ARCH:-$(uname -m)}"
 DMG_PATH="${OUTPUT_DIR}/DuckLens-${VERSION}-darwin-${ARCH}.dmg"
 
 hdiutil create \

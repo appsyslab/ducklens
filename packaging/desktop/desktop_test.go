@@ -96,10 +96,64 @@ func TestShellScriptsSyntax(t *testing.T) {
 	if err != nil {
 		t.Skip("bash not available")
 	}
-	for _, script := range []string{"build-dmg.sh", "build-deb.sh"} {
+	for _, script := range []string{"build-dmg.sh", "build-universal-dmg.sh", "build-deb.sh", "build-appimage.sh"} {
 		cmd := exec.Command(bash, "-n", script)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Errorf("%s failed syntax check: %v\n%s", script, err, string(out))
 		}
+	}
+}
+
+func TestBuildAppImageScript(t *testing.T) {
+	content := readFile(t, "build-appimage.sh")
+	for _, required := range []string{"ducklens.desktop", "ducklens-mime.xml", "AppRun", "appimagetool", "APPIMAGE_EXTRACT_AND_RUN"} {
+		if !strings.Contains(content, required) {
+			t.Errorf("build-appimage.sh missing %q", required)
+		}
+	}
+
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not available")
+	}
+	if _, err := exec.LookPath("appimagetool"); err == nil {
+		return
+	}
+
+	tmp := t.TempDir()
+	fakeBin := filepath.Join(tmp, "ducklens")
+	if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("write fake binary: %v", err)
+	}
+	cmd := exec.Command(bash, "build-appimage.sh", "0.4.0", "amd64", fakeBin, tmp)
+	cmd.Env = append(os.Environ(), "PATH=/usr/bin:/bin")
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("expected build-appimage.sh to fail when appimagetool is missing")
+	}
+	if !strings.Contains(string(out), "appimagetool") {
+		t.Errorf("expected install hint mentioning appimagetool, got:\n%s", string(out))
+	}
+}
+
+func TestBuildUniversalDmgScript(t *testing.T) {
+	content := readFile(t, "build-universal-dmg.sh")
+	for _, required := range []string{"lipo -create", "build-dmg.sh", "DMG_ARCH=\"universal\""} {
+		if !strings.Contains(content, required) {
+			t.Errorf("build-universal-dmg.sh missing %q", required)
+		}
+	}
+
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not available")
+	}
+	cmd := exec.Command(bash, "build-universal-dmg.sh")
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("expected build-universal-dmg.sh to fail with missing arguments")
+	}
+	if !strings.Contains(string(out), "Usage:") {
+		t.Errorf("expected usage message, got:\n%s", string(out))
 	}
 }

@@ -98,6 +98,7 @@ jobs:
     name: macOS Installer (.dmg)
     needs: [meta, frontend]
     runs-on: macos-latest
+    timeout-minutes: 30
     env:
       CGO_ENABLED: "1"
     steps:
@@ -191,6 +192,67 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: installer-linux-deb
+          path: installers/*
+          if-no-files-found: error
+
+  build-linux-appimage:
+    name: Linux AppImage (Optional)
+    needs: [meta, frontend]
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    env:
+      CGO_ENABLED: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Download Vite build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-build
+          path: public/build
+
+      - name: Build standalone Linux binary
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          COMMIT: ${{ needs.meta.outputs.commit }}
+          BUILD_DATE: ${{ needs.meta.outputs.build_date }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          go build -trimpath \
+            -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${BUILD_DATE}" \
+            -o dist/ducklens .
+          ./dist/ducklens --version
+
+      - name: Install appimagetool
+        run: |
+          set -euo pipefail
+          mkdir -p "${HOME}/.local/bin"
+          curl -fsSL -o "${HOME}/.local/bin/appimagetool" \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "${HOME}/.local/bin/appimagetool"
+          echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
+
+      - name: Build .AppImage and SHA-256 checksum
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          set -euo pipefail
+          mkdir -p installers
+          bash ./packaging/desktop/build-appimage.sh "${VERSION}" amd64 dist/ducklens installers
+          (cd installers && for f in *.AppImage; do sha256sum "$f" > "${f}.sha256"; done && cat *.sha256)
+
+      - name: Upload Linux AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-linux-appimage
           path: installers/*
           if-no-files-found: error
 

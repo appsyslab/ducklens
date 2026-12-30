@@ -6,6 +6,7 @@
     "build": "vite build",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:e2e": "playwright test -c e2e/playwright.config.ts",
     "types:gen": "go run ./cmd/typegen",
     "types:check": "tsc --noEmit"
   },
